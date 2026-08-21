@@ -52,15 +52,50 @@ pipeline {
 
     stage('Test') {
       steps {
-        sh 'make check'
+        sh '''
+          set -e
+          # Allow core dumps for the SIGSEGV trio (crypto/hashx, hs_pow/vectors,
+          # slow/crypto/equix share the same +0xb1da75→+0x8802ba stack). The
+          # core pattern needs privilege; if it fails we still get the textual
+          # backtrace from Tor's own handler, so do not abort the build on it.
+          ulimit -c unlimited || true
+          echo "core.%e.%p" | sudo tee /proc/sys/kernel/core_pattern > /dev/null || true
+          make check
+        '''
       }
       post {
         // test-suite.log names which test failed and why. It is written into
         // the workspace, which the cleanup block distcleans, so it has to be
-        // taken now or not at all.
-        failure {
-          archiveArtifacts artifacts: 'test-suite.log, src/test/*.log, config.log',
+        // taken now or not at all. Archive on every run (not just failure) so
+        // a flaky SIGSEGV can be compared across green and red builds, and
+        // include any core that the ulimit above permitted.
+        always {
+          archiveArtifacts artifacts: 'test-suite.log, src/test/*.log, config.log, core*, hs_*.log',
                            allowEmptyArchive: true
+        }
+        failure {
+          // Best-effort symbolication of any core left by the SIGSEGV trio.
+          // The test binaries keep DWARF (the Publish stage splits the stripped
+          // tor binary separately), so gdb can resolve the +0xb1da75 frame that
+          // backtrace_symbols_fd could not.
+          sh '''
+            if ls core* 1> /dev/null 2>&1; then
+              for core in core*; do
+                echo "=== GDB for $core (test) ==="
+                gdb -batch -ex "bt full" -ex "info registers" ./src/test/test "$core" 2>&1 | head -n 300 || true
+                echo "=== GDB for $core (test-slow) ==="
+                gdb -batch -ex "bt full" -ex "info registers" ./src/test/test-slow "$core" 2>&1 | head -n 300 || true
+              done
+            fi
+            # The three failing suites are in part3/part5/test-slow; their
+            # per-binary logs are more detailed than test-suite.log.
+            for log in src/test/*.log; do
+              if [ -f "$log" ]; then
+                echo "=== tail $log ==="
+                tail -n 200 "$log" 2>&1 || true
+              fi
+            done
+          '''
         }
       }
     }

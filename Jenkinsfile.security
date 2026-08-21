@@ -463,6 +463,13 @@ EOF
       steps {
         sh '''
           set -e
+          # Allow core dumps for the SIGSEGV trio (crypto/hashx, hs_pow/vectors,
+          # slow/crypto/equix share the same +0xb1da75→+0x8802ba stack).
+          # core_pattern is managed by systemd-coredump on this host; do not try
+          # to overwrite it via sudo (fails with "a terminal is required").
+          # Keep ulimit so the kernel marks the crash as dumped, then
+          # retrieve it via coredumpctl in the post block.
+          ulimit -c unlimited || true
           make -s distclean || true
           ./autogen.sh
           # "undefined" only. clang's "integer" group adds
@@ -479,7 +486,7 @@ EOF
           # ASan, fuzzing and Chutney stages after it are skipped. The file
           # says why the call cannot be corrected here.
           CC=clang \
-          CFLAGS="-fsanitize=undefined -fno-sanitize-recover=all -fsanitize-ignorelist=$(pwd)/scripts/ci/ubsan-ignorelist.txt -O1 -g" \
+          CFLAGS="-fsanitize=undefined -fno-sanitize-recover=all -fsanitize-ignorelist=$(pwd)/scripts/ci/ubsan-ignorelist.txt -O1 -g -fno-omit-frame-pointer" \
           LDFLAGS="-fsanitize=undefined" \
           ./configure --disable-asciidoc
           make -j"${JOBS:-2}"
@@ -513,9 +520,40 @@ EOF
         // PASS or FAIL, so the console says which test failed and never why.
         // Build 3 reported seven failures under UBSan and not one
         // "runtime error:" line, because the diagnostics were in these files.
-        // distclean removes them, so they have to be taken here.
+        // distclean removes them, so they have to be taken here. Archive on
+        // every run (not just failure) so a flaky SIGSEGV can be compared
+        // across green and red builds, and include any core that the ulimit
+        // above permitted.
+        always {
+          archiveArtifacts artifacts: 'test-suite.log, src/test/*.log, config.log, core*, hs_*.log',
+                           allowEmptyArchive: true
+        }
         failure {
-          archiveArtifacts artifacts: 'test-suite.log, src/test/*.log, config.log',
+          sh '''
+            if command -v coredumpctl >/dev/null 2>&1; then
+              echo "=== coredumpctl list ==="
+              coredumpctl list --no-pager 2>&1 | head -n 50 || true
+              echo "=== coredumpctl info ==="
+              coredumpctl info --no-pager 2>&1 | head -n 500 || true
+              echo "=== coredumpctl gdb ==="
+              coredumpctl gdb --batch -ex "bt full" -ex "info registers" 2>&1 | head -n 500 || true
+            fi
+            if ls core* 1> /dev/null 2>&1; then
+              for core in core*; do
+                echo "=== GDB for $core (test) ==="
+                gdb -batch -ex "bt full" -ex "info registers" ./src/test/test "$core" 2>&1 | head -n 300 || true
+                echo "=== GDB for $core (test-slow) ==="
+                gdb -batch -ex "bt full" -ex "info registers" ./src/test/test-slow "$core" 2>&1 | head -n 300 || true
+              done
+            fi
+            for log in src/test/*.log; do
+              if [ -f "$log" ]; then
+                echo "=== tail $log ==="
+                tail -n 200 "$log" 2>&1 || true
+              fi
+            done
+          '''
+          archiveArtifacts artifacts: 'test-suite.log, src/test/*.log, config.log, core*, hs_*.log',
                            allowEmptyArchive: true
         }
       }
@@ -529,6 +567,7 @@ EOF
       steps {
         sh '''
           set -e
+          ulimit -c unlimited || true
           make -s distclean || true
           ./autogen.sh
           CC=clang ./configure --enable-fragile-hardening --disable-asciidoc
@@ -551,9 +590,38 @@ EOF
       }
       post {
         // As in the UBSan stage: the leak reports are in the per-test logs,
-        // not on the console.
+        // not on the console. Archive on every run so a flaky SIGSEGV can be
+        // compared across green and red builds, and include any core.
+        always {
+          archiveArtifacts artifacts: 'test-suite.log, src/test/*.log, config.log, core*, hs_*.log',
+                           allowEmptyArchive: true
+        }
         failure {
-          archiveArtifacts artifacts: 'test-suite.log, src/test/*.log, config.log',
+          sh '''
+            if command -v coredumpctl >/dev/null 2>&1; then
+              echo "=== coredumpctl list ==="
+              coredumpctl list --no-pager 2>&1 | head -n 50 || true
+              echo "=== coredumpctl info ==="
+              coredumpctl info --no-pager 2>&1 | head -n 500 || true
+              echo "=== coredumpctl gdb ==="
+              coredumpctl gdb --batch -ex "bt full" -ex "info registers" 2>&1 | head -n 500 || true
+            fi
+            if ls core* 1> /dev/null 2>&1; then
+              for core in core*; do
+                echo "=== GDB for $core (test) ==="
+                gdb -batch -ex "bt full" -ex "info registers" ./src/test/test "$core" 2>&1 | head -n 300 || true
+                echo "=== GDB for $core (test-slow) ==="
+                gdb -batch -ex "bt full" -ex "info registers" ./src/test/test-slow "$core" 2>&1 | head -n 300 || true
+              done
+            fi
+            for log in src/test/*.log; do
+              if [ -f "$log" ]; then
+                echo "=== tail $log ==="
+                tail -n 200 "$log" 2>&1 || true
+              fi
+            done
+          '''
+          archiveArtifacts artifacts: 'test-suite.log, src/test/*.log, config.log, core*, hs_*.log',
                            allowEmptyArchive: true
         }
       }
