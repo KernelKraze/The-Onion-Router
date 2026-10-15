@@ -55,11 +55,10 @@ pipeline {
         sh '''
           set -e
           # Allow core dumps for the SIGSEGV trio (crypto/hashx, hs_pow/vectors,
-          # slow/crypto/equix share the same +0xb1da75→+0x8802ba stack). The
-          # core pattern needs privilege; if it fails we still get the textual
-          # backtrace from Tor's own handler, so do not abort the build on it.
+          # slow/crypto/equix share the same +0xb1da75→+0x8802ba stack).
+          # core_pattern is managed by systemd-coredump; use coredumpctl in
+          # the post block instead of overwriting it via sudo.
           ulimit -c unlimited || true
-          echo "core.%e.%p" | sudo tee /proc/sys/kernel/core_pattern > /dev/null || true
           make check
         '''
       }
@@ -77,8 +76,17 @@ pipeline {
           // Best-effort symbolication of any core left by the SIGSEGV trio.
           // The test binaries keep DWARF (the Publish stage splits the stripped
           // tor binary separately), so gdb can resolve the +0xb1da75 frame that
-          // backtrace_symbols_fd could not.
+          // backtrace_symbols_fd could not. Use coredumpctl when available
+          // (systemd-coredump manages core_pattern without sudo).
           sh '''
+            if command -v coredumpctl >/dev/null 2>&1; then
+              echo "=== coredumpctl list ==="
+              coredumpctl list --no-pager 2>&1 | head -n 50 || true
+              echo "=== coredumpctl info ==="
+              coredumpctl info --no-pager 2>&1 | head -n 500 || true
+              echo "=== coredumpctl gdb ==="
+              coredumpctl gdb --batch -ex "bt full" -ex "info registers" 2>&1 | head -n 500 || true
+            fi
             if ls core* 1> /dev/null 2>&1; then
               for core in core*; do
                 echo "=== GDB for $core (test) ==="
