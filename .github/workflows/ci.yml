@@ -644,6 +644,16 @@ jobs:
             mingw-w64-x86_64-libevent
             mingw-w64-x86_64-openssl
             mingw-w64-x86_64-zlib
+      - name: Pin OpenSSL 3
+        # MSYS2 ships OpenSSL 4, which removed the ENGINE API. tor's
+        # configure requires openssl/engine.h and stops without it. This is
+        # the last 3.x package that MSYS2 published; drop the pin once tor
+        # builds with OpenSSL 4.
+        run: |
+          pacman -U --noconfirm \
+            https://repo.msys2.org/mingw/mingw64/mingw-w64-x86_64-openssl-3.6.5-1-any.pkg.tar.zst
+          openssl version
+
       - name: Configure and build
         # autoconf 2.73 rejects tor's configure.ac; pin 2.71
         env:
