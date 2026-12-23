@@ -4,10 +4,11 @@
 usage: mutation_check.py KIND [--only SUBSTRING] [--list]
 
 KIND is plain, asan, tsan or valgrind and names how the tree in the current
-directory was configured. Run it from the top of a configured tree. For each
-entry of that kind the script puts one fix back to its broken form, rebuilds,
-and runs the test that is meant to guard it. A test that still passes means
-the fix could be reverted unnoticed, and the entry is reported as MISSED.
+directory was configured, or explore, for which any configuration will do. Run
+it from the top of a configured tree. For each entry of that kind the script
+puts one fix back to its broken form, rebuilds, and runs the test that is
+meant to guard it. A test that still passes means the fix could be reverted
+unnoticed, and the entry is reported as MISSED.
 
 One change has no entry: compiler_a64.c writes 4-byte instructions only, so
 its stores are aligned with and without the memcpy().
@@ -38,6 +39,7 @@ TIMEOUT_PER_BASELINE_SECOND = 3
 T = './src/test/test'
 SD = 'sh src/test/test_workqueue_shutdown.sh'
 UBSAN_GATE = 'scripts/ci/ubsan_gate.sh ./src/test/test'
+EXPLORE = 'scripts/ci/explore_workqueue.sh run 2'
 
 ASAN_LEAKS = {'ASAN_OPTIONS': 'detect_leaks=1'}
 ASAN_NO_LEAKS = {'ASAN_OPTIONS': 'detect_leaks=0'}
@@ -285,9 +287,73 @@ ENTRIES: List[Entry] = [
           '  if (queue->alert.alert_fn)\n    alert_sockets_close(&queue->alert);\n',
           '',
           'valgrind', valgrind_alert_fds),
+
+    # These check explore_workqueue.c: it has to notice each of them.
+    Entry('explore: recheck exit before sleeping', W,
+          '    if (pool->exit)\n      continue;\n', '',
+          'explore', EXPLORE),
+    Entry('explore: shutdown wakes every worker', W,
+          'let them continue to exit */\n'
+          '    tor_cond_signal_all(&pool->condition);',
+          'let them continue to exit */\n'
+          '    tor_cond_signal_one(&pool->condition);',
+          'explore', EXPLORE),
+    Entry('explore: wait for threads that have not run', W,
+          '  while (pool->n_workers_alive > 0)',
+          '  while (pool->n_workers_running > 0)',
+          'explore', EXPLORE),
+    Entry('explore: wait in a loop', W,
+          '  while (pool->n_workers_alive > 0)',
+          '  if (pool->n_workers_alive > 0)',
+          'explore', EXPLORE),
+    Entry('explore: worker reports its exit', W,
+          '  tor_cond_signal_one(&pool->worker_count_cond);\n\n'
+          '  tor_mutex_release(&pool->control_lock);\n}',
+          '  tor_mutex_release(&pool->control_lock);\n}',
+          'explore', EXPLORE),
+    Entry('explore: report is the last use of the pool', W,
+          '  tor_cond_signal_one(&pool->worker_count_cond);\n\n'
+          '  tor_mutex_release(&pool->control_lock);\n}',
+          '  tor_mutex_release(&pool->control_lock);\n'
+          '  tor_cond_signal_one(&pool->worker_count_cond);\n}',
+          'explore', EXPLORE),
+    Entry('explore: new work wakes a worker', W,
+          '  tor_cond_signal_one(&pool->condition);\n', '',
+          'explore', EXPLORE),
+    Entry('explore: update wakes every worker', W,
+          '  ++pool->generation;\n\n  tor_cond_signal_all(',
+          '  ++pool->generation;\n\n  tor_cond_signal_one(',
+          'explore', EXPLORE),
+    Entry('explore: uncount a thread that was not made', W,
+          '      tor_mutex_acquire(&pool->control_lock);\n'
+          '      pool->n_workers_alive--;\n',
+          '      tor_mutex_acquire(&pool->control_lock);\n',
+          'explore', EXPLORE),
+    Entry('explore: free the state of that thread', W,
+          '      pool->free_thread_state_fn(state);\n', '',
+          'explore', EXPLORE),
+    Entry('explore: alert the main thread', W,
+          '  if (was_empty) {', '  if (!was_empty) {',
+          'explore', EXPLORE),
+    Entry('explore: cancel only work that has not begun', W,
+          '  if (ent->pending) {', '  if (1) {',
+          'explore', EXPLORE),
+    Entry('explore: work is not pending once taken', W,
+          '  work->pending = 0;\n', '',
+          'explore', EXPLORE),
+    Entry('explore: free pending updates', W,
+          'pool->free_update_arg_fn(pool->update_args[i]);', '(void)i;',
+          'explore', EXPLORE),
+    Entry('explore: free pending work', W,
+          '      workqueue_entry_discard(work);\n    }\n  }',
+          '      (void)work;\n    }\n  }',
+          'explore', EXPLORE),
+    Entry('explore: free the crypto state', W,
+          '  crypto_thread_cleanup();\n', '',
+          'explore', EXPLORE),
 ]
 
-KINDS = ('plain', 'asan', 'tsan', 'valgrind')
+KINDS = ('plain', 'asan', 'tsan', 'valgrind', 'explore')
 
 
 def run(argv, env, timeout):
@@ -334,6 +400,12 @@ def command_text(entry):
 
 
 def build(kind):
+    if kind == 'explore':
+        env = dict(os.environ,
+                   MAKE_ARGS=os.environ.get('MUTATION_MAKE_ARGS', ''))
+        rc, out = run(['scripts/ci/explore_workqueue.sh', 'build'], env,
+                      BUILD_TIMEOUT)
+        return rc == 0, out
     base = ['make', '-j%d' % (os.cpu_count() or 1)]
     base += shlex.split(os.environ.get('MUTATION_MAKE_ARGS', ''))
     if kind in ('tsan', 'valgrind'):
