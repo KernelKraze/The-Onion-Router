@@ -115,8 +115,8 @@ crypto_global_init(int useAccel, const char *accelName, const char *accelDir)
 }
 
 /** Free crypto resources held by this thread. */
-void
-crypto_thread_cleanup(void)
+MOCK_IMPL(void,
+crypto_thread_cleanup,(void))
 {
 #ifdef ENABLE_OPENSSL
   crypto_openssl_thread_cleanup();

@@ -32,6 +32,7 @@
 /* A race needs repetition to show, but the idle case sleeps in each round, so
  * the default is low enough for "make check". */
 #define N_ROUNDS_DEFAULT 10
+#define N_THREADS 8
 /* Work items to queue in each round. */
 #define N_ITEMS 200
 /* How long each item takes in backlog mode. */
@@ -80,6 +81,13 @@ work_fn(void *state, void *arg)
 {
   (void)state; (void)arg;
   return WQ_RPL_REPLY;
+}
+static atomic_counter_t n_crypto_cleanups;
+static void
+count_crypto_thread_cleanup(void)
+{
+  crypto_thread_cleanup__real();
+  atomic_counter_add(&n_crypto_cleanups, 1);
 }
 static atomic_counter_t n_slow_items_run;
 static workqueue_reply_t
@@ -136,13 +144,17 @@ main(int argc, char **argv)
   const int rounds = n_rounds();
   set_deadline(rounds);
   atomic_counter_init(&n_slow_items_run);
+  atomic_counter_init(&n_crypto_cleanups);
+  MOCK(crypto_thread_cleanup, count_crypto_thread_cleanup);
   for (int iter = 1; iter <= rounds; iter++) {
     replyqueue_t *rq = replyqueue_new(0);
     if (!rq) { printf("iter %d: replyqueue_new failed\n", iter); return 2; }
-    threadpool_t *tp = threadpool_new(8, rq, new_state, free_state, NULL);
+    threadpool_t *tp =
+      threadpool_new(N_THREADS, rq, new_state, free_state, NULL);
     if (!tp) { printf("iter %d: threadpool_new failed\n", iter); return 2; }
     n_args_freed = 0;
     atomic_counter_exchange(&n_slow_items_run, 0);
+    atomic_counter_exchange(&n_crypto_cleanups, 0);
     for (int i = 0; i < N_ITEMS; i++)
       threadpool_queue_work(tp, backlog ? slow_work_fn : work_fn, reply_fn,
                             free_work_arg, tor_malloc_zero(8));
@@ -158,6 +170,11 @@ main(int argc, char **argv)
     if (idle)
       tor_sleep_msec(200);
     threadpool_free(tp);
+    if (atomic_counter_get(&n_crypto_cleanups) != N_THREADS) {
+      printf("iter %d: a worker exited without freeing its crypto state\n",
+             iter);
+      return 1;
+    }
     if (n_args_freed != N_ITEMS) {
       printf("iter %d: freed %d of %d work arguments\n",
              iter, n_args_freed, N_ITEMS);
