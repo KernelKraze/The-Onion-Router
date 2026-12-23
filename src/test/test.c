@@ -570,12 +570,25 @@ test_circuit_timeout(void *arg)
   testing_disable_deterministic_rng();
 }
 
+/** Give the cpuworkers a CREATE_FAST handshake for <b>circ</b>. */
+static int
+assign_fast_handshake(or_circuit_t *circ, channel_t *chan)
+{
+  const uint8_t onionskin[CREATE_FAST_LEN] = {0};
+  create_cell_t *cell = tor_malloc_zero(sizeof(create_cell_t));
+  create_cell_init(cell, CELL_CREATE_FAST, ONION_HANDSHAKE_TYPE_FAST,
+                   CREATE_FAST_LEN, onionskin);
+  circ->p_chan = chan;
+  int r = assign_onionskin_to_cpuworker(circ, cell);
+  circ->p_chan = NULL;
+  return r;
+}
+
 /** Free the cpuworkers while handshakes are pending, for a circuit that still
  * exists and for a circuit that was freed first. */
 static void
 test_cpuworker_free_pending(void *arg)
 {
-  uint8_t onionskin[CREATE_FAST_LEN] = {0};
   channel_t *chan = new_fake_channel();
   or_circuit_t *circ = or_circuit_new(0, NULL);
   or_circuit_t *dead_circ = or_circuit_new(0, NULL);
@@ -585,12 +598,7 @@ test_cpuworker_free_pending(void *arg)
   tt_int_op(0, OP_EQ, cpuworker_init());
 
   for (size_t i = 0; i < ARRAY_LENGTH(circs); ++i) {
-    create_cell_t *cell = tor_malloc_zero(sizeof(create_cell_t));
-    create_cell_init(cell, CELL_CREATE_FAST, ONION_HANDSHAKE_TYPE_FAST,
-                     CREATE_FAST_LEN, onionskin);
-    circs[i]->p_chan = chan;
-    tt_int_op(0, OP_EQ, assign_onionskin_to_cpuworker(circs[i], cell));
-    circs[i]->p_chan = NULL;
+    tt_int_op(0, OP_EQ, assign_fast_handshake(circs[i], chan));
     tt_ptr_op(circs[i]->workqueue_entry, OP_NE, NULL);
   }
 
@@ -607,6 +615,41 @@ test_cpuworker_free_pending(void *arg)
   free_fake_channel(chan);
 }
 
+/** Free the cpuworkers when they have as many pending handshakes as they
+ * accept, and check that new cpuworkers accept another one. */
+static void
+test_cpuworker_restart_when_full(void *arg)
+{
+  channel_t *chan = new_fake_channel();
+  smartlist_t *circs = smartlist_new();
+  or_circuit_t *circ;
+  (void)arg;
+
+  get_options_mutable()->NumCPUs = 1;
+  tt_int_op(0, OP_EQ, cpuworker_init());
+
+  do {
+    circ = or_circuit_new(0, NULL);
+    smartlist_add(circs, circ);
+    tt_int_op(0, OP_EQ, assign_fast_handshake(circ, chan));
+    tt_int_op(smartlist_len(circs), OP_LT, 1000);
+  } while (circ->workqueue_entry);
+
+  cpuworker_free_all();
+  tt_int_op(0, OP_EQ, cpuworker_init());
+
+  circ = or_circuit_new(0, NULL);
+  smartlist_add(circs, circ);
+  tt_int_op(0, OP_EQ, assign_fast_handshake(circ, chan));
+  tt_ptr_op(circ->workqueue_entry, OP_NE, NULL);
+
+ done:
+  cpuworker_free_all();
+  SMARTLIST_FOREACH(circs, or_circuit_t *, c, circuit_free_(TO_CIRCUIT(c)));
+  smartlist_free(circs);
+  free_fake_channel(chan);
+}
+
 #define ENT(name)                                                       \
   { #name, test_ ## name , 0, NULL, NULL }
 #define FORK(name)                                                      \
@@ -618,6 +661,7 @@ static struct testcase_t test_array[] = {
   { "ntor_handshake", test_ntor_handshake, 0, NULL, NULL },
   { "fast_handshake", test_fast_handshake, 0, NULL, NULL },
   FORK(cpuworker_free_pending),
+  FORK(cpuworker_restart_when_full),
   FORK(circuit_timeout),
   FORK(circuit_timeout_xm_alpha),
 
