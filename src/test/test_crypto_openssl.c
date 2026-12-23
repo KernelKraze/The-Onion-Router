@@ -8,11 +8,13 @@
 #define CRYPTO_RAND_PRIVATE
 
 #include "lib/crypt_ops/compat_openssl.h"
+#include "lib/crypt_ops/crypto_init.h"
 #include "lib/crypt_ops/crypto_rand.h"
 #include "lib/encoding/binascii.h"
 #include "lib/malloc/malloc.h"
 #include "test/test.h"
 
+#include <openssl/err.h>
 #include <openssl/evp.h>
 #include <openssl/rand.h>
 #include <string.h>
@@ -44,6 +46,26 @@ test_crypto_rng_engine(void *arg)
   /* Make sure we aren't calling dummy_method */
   crypto_rand((void *) &dummy_method, sizeof(dummy_method));
   crypto_rand((void *) &dummy_method, sizeof(dummy_method));
+
+ done:
+  ;
+}
+
+/* crypto_thread_cleanup() has to free what OpenSSL keeps for this thread. The
+ * error queue is the part of it that we can observe. */
+static void
+test_crypto_thread_cleanup(void *arg)
+{
+  (void)arg;
+#ifdef LIBRESSL_VERSION_NUMBER
+  /* LibreSSL has no OPENSSL_thread_stop(). */
+  tt_skip();
+#else
+  ERR_put_error(ERR_LIB_USER, 0, 1, __FILE__, __LINE__);
+  tt_uint_op(ERR_peek_error(), OP_NE, 0);
+  crypto_thread_cleanup();
+  tt_uint_op(ERR_peek_error(), OP_EQ, 0);
+#endif /* defined(LIBRESSL_VERSION_NUMBER) */
 
  done:
   ;
@@ -95,6 +117,7 @@ test_crypto_base64_encode_matches(void *arg)
 
 struct testcase_t crypto_openssl_tests[] = {
   { "rng_engine", test_crypto_rng_engine, TT_FORK, NULL, NULL },
+  { "thread_cleanup", test_crypto_thread_cleanup, TT_FORK, NULL, NULL },
   { "base64_encode_match", test_crypto_base64_encode_matches,
     TT_FORK, NULL, NULL },
   END_OF_TESTCASES
