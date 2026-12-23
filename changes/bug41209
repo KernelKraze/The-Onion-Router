@@ -1,0 +1,4 @@
+  o Major bugfixes (worker threads):
+    - Fix a crash when the thread pool is freed while an update is pending.
+      The array of update arguments was freed as if it were one argument.
+      Fixes bug 41209; bugfix on 0.4.8.13.

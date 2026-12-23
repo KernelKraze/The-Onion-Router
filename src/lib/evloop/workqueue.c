@@ -755,11 +755,11 @@ threadpool_free_(threadpool_t *pool)
   }
 
   if (pool->update_args) {
-    if (!pool->free_update_arg_fn)
-      log_warn(LD_GENERAL, "Freeing pool->update_args not possible. "
-                           "pool->free_update_arg_fn is not set.");
-    else
-      pool->free_update_arg_fn(pool->update_args);
+    for (int i = 0; i < pool->n_threads; ++i) {
+      if (pool->update_args[i] && pool->free_update_arg_fn)
+        pool->free_update_arg_fn(pool->update_args[i]);
+    }
+    tor_free(pool->update_args);
   }
 
   if (pool->reply_event) {
