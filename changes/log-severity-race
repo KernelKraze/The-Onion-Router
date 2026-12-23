@@ -1,0 +1,4 @@
+  o Minor bugfixes (logging):
+    - Make the lowest log severity in use an atomic variable. Worker threads
+      read it for each message, while a configuration reload in the main
+      thread could change it.
