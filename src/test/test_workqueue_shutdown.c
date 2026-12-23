@@ -132,6 +132,12 @@ free_update_arg(void *arg)
   tor_free(arg);
 }
 
+static void
+unused_log_cb(int severity, log_domain_mask_t domain, const char *msg)
+{
+  (void)severity; (void)domain; (void)msg;
+}
+
 int
 main(int argc, char **argv)
 {
@@ -152,6 +158,9 @@ main(int argc, char **argv)
     threadpool_t *tp =
       threadpool_new(N_THREADS, rq, new_state, free_state, NULL);
     if (!tp) { printf("iter %d: threadpool_new failed\n", iter); return 2; }
+    /* The workers read the minimum log severity as they start. Write it at the
+     * same time, for ThreadSanitizer. */
+    change_callback_log_severity(LOG_NOTICE, LOG_ERR, unused_log_cb);
     n_args_freed = 0;
     atomic_counter_exchange(&n_slow_items_run, 0);
     atomic_counter_exchange(&n_crypto_cleanups, 0);
