@@ -3,19 +3,19 @@ name: Shadow network simulation
 # Full-network A/B simulation. Heavy job: run on demand or weekly,
 # never on every push.
 #
-# Three stages, so the two arms run at the same time. Measured on the
-# 2026-07-29 run: setup 6 min, each simulation 2h13m, parse 2 min. Run one
-# after the other that is 4h34m; run side by side it is about 2h25m, and each
-# arm gets its own six-hour job limit instead of the two sharing one.
+# Three stages, so the two arms run at the same time and each gets its own
+# six-hour job limit. Measured on the 2026-12-23 run, with cold caches: setup
+# 22 min, the simulations 86 and 93 min, comparison 1 min.
 #
 # shadow.data is tens of gigabytes, so it must not travel between jobs. Each
 # arm parses its own results and hands on only tornet.plot.data, which is a
 # few hundred kilobytes.
 #
-# tornettools alone gives every tor one CPU, one client process per hundred
-# users and relays that never stop, which leaves the thread pool under test
-# almost idle. scripts/ci/shadow_realism.py changes the generated network to
-# give each tor several worker threads and to stop and restart some relays.
+# tornettools alone gives every tor one CPU, runs 100 client processes for
+# about 3800 users at this scale, and never stops a relay, which leaves the
+# thread pool under test almost idle. scripts/ci/shadow_realism.py changes the
+# generated network to give each tor several worker threads and to stop and
+# restart some relays.
 on:
   workflow_dispatch:
     inputs:
@@ -57,12 +57,8 @@ env:
   SHADOW_VERSION: v3.3.0
   # Blank means the point where this branch left upstream main.
   BASE_REF: ${{ github.event.inputs.base_ref || '' }}
-  # Memory is not the limit: the 0.005 run peaked at 1.88 GiB. Wall clock is.
-  # One simulation takes a little over two hours at this scale, and
-  # onion-service traffic rides six-hop circuits, so raising the scale and the
-  # duration together will not fit even with the arms running side by side.
-  # Those figures predate the extra client processes, worker threads and
-  # restarts below, which cost more time and memory.
+  # Memory is the limit: one simulation at this scale peaks at 10 GiB and the
+  # runner has 16, so twice the scale does not fit. Time would allow it.
   SCALE: ${{ github.event.inputs.network_scale || '0.005' }}
   SIM_TIME: ${{ github.event.inputs.sim_time || '30 minutes' }}
   # tornettools discards everything before this point when it parses, so a run
