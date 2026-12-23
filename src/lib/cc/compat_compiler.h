@@ -163,6 +163,8 @@
 #define ATTR_NORETURN __attribute__((noreturn))
 #define ATTR_WUR __attribute__((warn_unused_result))
 #define ATTR_UNUSED __attribute__ ((unused))
+/** The last argument of each call to this variadic function must be NULL. */
+#define ATTR_SENTINEL __attribute__((sentinel))
 
 /** Macro: Evaluates to <b>exp</b> and hints the compiler that the value
  * of <b>exp</b> will probably be true.
@@ -186,6 +188,7 @@
 #define ATTR_MALLOC
 #define ATTR_NORETURN
 #define ATTR_UNUSED
+#define ATTR_SENTINEL
 #define ATTR_WUR
 #define PREDICT_LIKELY(exp) (exp)
 #define PREDICT_UNLIKELY(exp) (exp)
