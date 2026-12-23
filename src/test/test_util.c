@@ -27,6 +27,7 @@
 #include "lib/compress/compress.h"
 #include "lib/compress/compress_zstd.h"
 #include "lib/encoding/keyval.h"
+#include "lib/err/torerr.h"
 #include "lib/fdio/fdio.h"
 #include "lib/fs/winlib.h"
 #include "lib/process/env.h"
@@ -4333,6 +4334,34 @@ test_util_string_is_C_identifier(void *ptr)
   ;
 }
 
+/** Check that string_is_utf8() rejects a NULL string with a nonzero length,
+ * and that it logs the bug and nothing after that. */
+static void
+test_util_string_is_utf8_null(void *arg)
+{
+  const char *msg =
+    "BUG: string_is_utf8() called with NULL str but non-zero len.";
+  const char *fname = get_fname("utf8_null");
+  char *content = NULL;
+  (void)arg;
+
+  int fd = tor_open_cloexec(fname, O_WRONLY|O_CREAT|O_TRUNC, 0600);
+  tt_int_op(fd, OP_GE, 0);
+  tor_log_set_sigsafe_err_fds(&fd, 1);
+  tt_int_op(0, OP_EQ, string_is_utf8(NULL, 3));
+  tor_log_reset_sigsafe_err_fds();
+
+  content = read_file_to_str(fname, 0, NULL);
+  tt_assert(content);
+  tt_int_op(0, OP_EQ, strcmpend(content, msg));
+
+ done:
+  tor_log_reset_sigsafe_err_fds();
+  if (fd >= 0)
+    close(fd);
+  tor_free(content);
+}
+
 static void
 test_util_string_is_utf8(void *ptr)
 {
@@ -7086,6 +7115,7 @@ struct testcase_t util_tests[] = {
   UTIL_TEST(tor_strreplacechar, 0),
   UTIL_TEST(string_is_C_identifier, 0),
   UTIL_TEST(string_is_utf8, 0),
+  UTIL_TEST(string_is_utf8_null, TT_FORK),
   UTIL_TEST(asprintf, 0),
   UTIL_TEST(listdir, 0),
   UTIL_TEST(glob, 0),
