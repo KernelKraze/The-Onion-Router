@@ -321,6 +321,8 @@ crypto_openssl_late_init(int useAccel, const char *accelName,
     log_info(LD_CRYPTO, "NOT using OpenSSL engine support.");
   }
 
+  aes_prefetch_ciphers();
+
   if (crypto_force_rand_ssleay()) {
     if (crypto_seed_rng() < 0)
       return -1;

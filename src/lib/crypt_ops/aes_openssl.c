@@ -79,6 +79,14 @@ init_ciphers(void)
     }                                           \
   } STMT_END
 
+/** Fetch every AES cipher, if that has not happened yet. INIT_CIPHERS() takes
+ * no lock, so call this before starting any thread that may use AES. */
+void
+aes_prefetch_ciphers(void)
+{
+  INIT_CIPHERS();
+}
+
 /* We have 2 strategies for getting the AES block cipher: Via OpenSSL's
  * AES_encrypt function, or via OpenSSL's EVP_EncryptUpdate function.
  *
