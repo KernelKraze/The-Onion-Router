@@ -1,0 +1,214 @@
+name: Fuzz the parsers
+
+# This repository is public, and a crashing input for a parser of tor may be
+# an undisclosed vulnerability. The job log and the summary therefore carry
+# only the harness name, the number of executions and the result. Output and
+# crash files go to an artifact that is encrypted to the repository owner.
+
+on:
+  workflow_dispatch:
+    inputs:
+      seconds:
+        description: 'Seconds to fuzz each harness'
+        required: false
+        default: '600'
+  schedule:
+    - cron: '43 1 * * 0'
+
+permissions:
+  contents: read
+
+jobs:
+  fuzz:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    env:
+      FUZZ_SECONDS: ${{ inputs.seconds || '600' }}
+      KEY_OWNER: ${{ github.repository_owner }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Check the duration
+        run: |
+          case "$FUZZ_SECONDS" in
+            ''|*[!0-9]*)
+              echo "::error::seconds must be a whole number"
+              exit 1
+              ;;
+          esac
+          # With seventeen harnesses, four at a time, a run is five waves.
+          # The build and the encryption take the rest of the job timeout.
+          if [ "$FUZZ_SECONDS" -lt 1 ] || [ "$FUZZ_SECONDS" -gt 1080 ]; then
+            echo "::error::seconds must be between 1 and 1080 to fit the job timeout"
+            exit 1
+          fi
+
+      - name: Install dependencies
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q build-essential automake autoconf \
+            libtool pkg-config libevent-dev libssl-dev zlib1g-dev \
+            liblzma-dev libzstd-dev clang gnupg
+
+      # The Makefile links each harness with -fsanitize=fuzzer, so the object
+      # files take fuzzer-no-link, which adds coverage counters without the
+      # libFuzzer main(). LDFLAGS repeats the sanitizer flags for the link,
+      # and float-divide-by-zero is turned off to match CFLAGS, because
+      # include.am adds it to the link line. -fno-sanitize=function is as in
+      # configure.ac: the trunnel free callbacks (see ubsan-ignorelist.txt)
+      # would otherwise abort every harness that frees a cell.
+      - name: Configure for libFuzzer
+        env:
+          ASAN_OPTIONS: detect_leaks=0
+        run: |
+          ./autogen.sh
+          CC=clang \
+          CFLAGS="-g -O1 -fsanitize=address,undefined,fuzzer-no-link -fno-sanitize=float-divide-by-zero -fno-sanitize=function -fno-sanitize-recover=undefined" \
+          LDFLAGS="-fsanitize=address,undefined -fno-sanitize=float-divide-by-zero -fno-sanitize=function" \
+          ./configure --enable-libfuzzer --disable-asciidoc \
+            --disable-gcc-hardening
+
+      # Read from include.am, so that a harness added there is built and run
+      # without a change here.
+      - name: Build the harnesses
+        run: |
+          targets=$(grep -o 'src/test/fuzz/lf-fuzz-[A-Za-z0-9-]*' \
+                      src/test/fuzz/include.am | sort -u)
+          make micro-revision.i
+          # shellcheck disable=SC2086
+          make -j"$(nproc)" $targets
+
+      - name: Fetch the seed corpora
+        run: |
+          git clone --depth 1 \
+            https://gitlab.torproject.org/tpo/core/fuzzing-corpora.git
+
+      - name: Restore the grown corpus
+        uses: actions/cache/restore@v6
+        with:
+          path: corpus
+          key: fuzz-corpus-${{ github.run_id }}
+          restore-keys: fuzz-corpus-
+
+      - name: Fuzz
+        env:
+          UBSAN_OPTIONS: print_stacktrace=1
+        run: |
+          mkdir -p corpus crashes logs
+          run_one() {
+            name="$1"
+            mkdir -p "corpus/$name" "crashes/$name"
+            args=(-max_total_time="$FUZZ_SECONDS" -timeout=25
+                  -rss_limit_mb=2560 -print_final_stats=1
+                  -artifact_prefix="crashes/$name/")
+            if [ -f "src/test/fuzz/dict/$name" ]; then
+              args+=(-dict="src/test/fuzz/dict/$name")
+            fi
+            dirs=("corpus/$name")
+            if [ -d "fuzzing-corpora/$name" ]; then
+              dirs+=("fuzzing-corpora/$name")
+            fi
+            rc=0
+            "src/test/fuzz/lf-fuzz-$name" "${args[@]}" "${dirs[@]}" \
+              > "logs/$name.log" 2>&1 || rc=$?
+            echo "$rc" > "logs/$name.rc"
+          }
+          export -f run_one
+          export FUZZ_SECONDS
+          grep -o 'src/test/fuzz/lf-fuzz-[A-Za-z0-9-]*' \
+              src/test/fuzz/include.am | sort -u | sed 's|.*/lf-fuzz-||' |
+            xargs -P 4 -I{} bash -c 'run_one {}'
+
+      # A job that fails does not save a cache, and the corpus is worth
+      # keeping most on the runs that found something.
+      - name: Save the grown corpus
+        if: always()
+        uses: actions/cache/save@v6
+        with:
+          path: corpus
+          key: fuzz-corpus-${{ github.run_id }}
+
+      - name: Report
+        id: report
+        run: |
+          {
+            echo '### Fuzzing results'
+            echo
+            echo '| Harness | Executions | Result |'
+            echo '| --- | --- | --- |'
+          } >> "$GITHUB_STEP_SUMMARY"
+          failed=()
+          for rcfile in logs/*.rc; do
+            name=$(basename "$rcfile" .rc)
+            rc=$(cat "$rcfile")
+            runs=$(sed -n 's/^stat::number_of_executed_units: *//p' \
+                     "logs/$name.log" | tail -1)
+            if [ "$rc" -eq 0 ]; then
+              result=ok
+            else
+              result="failed (exit $rc)"
+              failed+=("$name")
+            fi
+            echo "| $name | ${runs:-n/a} | $result |" >> "$GITHUB_STEP_SUMMARY"
+            echo "$name: ${runs:-n/a} executions, $result"
+          done
+          if [ "${#failed[@]}" -gt 0 ]; then
+            echo "failed=true" >> "$GITHUB_OUTPUT"
+            printf '%s\n' "${failed[@]}" > failed-harnesses.txt
+          fi
+
+      - name: Encrypt the failures
+        id: encrypt
+        if: steps.report.outputs.failed == 'true'
+        run: |
+          # The output may quote the input that crashed the parser. Nothing
+          # below prints it, and if encryption fails nothing is uploaded.
+          mkdir -p failures
+          paths=()
+          while IFS= read -r n; do
+            paths+=("logs/$n.log" "crashes/$n")
+          done < failed-harnesses.txt
+          if ! tar -czf failures/failures.tar.gz "${paths[@]}"; then
+            echo "::error::could not pack the failing harnesses; nothing uploaded"
+            exit 0
+          fi
+          export GNUPGHOME
+          GNUPGHOME=$(mktemp -d)
+          chmod 700 "$GNUPGHOME"
+          if ! curl -fsSL "https://github.com/${KEY_OWNER}.gpg" -o owner.gpg ||
+             ! gpg --batch --quiet --import owner.gpg 2>/dev/null; then
+            echo "::error::no usable public key at https://github.com/${KEY_OWNER}.gpg; nothing uploaded"
+            rm -f failures/failures.tar.gz
+            exit 0
+          fi
+          # Primary key fingerprints; gpg picks the encryption subkey itself.
+          recipients=$(gpg --batch --with-colons --list-keys |
+            awk -F: '/^pub:/ {p=1; next} /^sub:/ {p=0} /^fpr:/ && p {print $10; p=0}')
+          args=()
+          for fpr in $recipients; do
+            args+=(--recipient "$fpr")
+          done
+          if [ "${#args[@]}" -eq 0 ] ||
+             ! gpg --batch --yes --trust-model always "${args[@]}" \
+                 --output failures/failures.tar.gz.gpg \
+                 --encrypt failures/failures.tar.gz 2>/dev/null; then
+            echo "::error::encryption failed; nothing uploaded"
+            rm -f failures/failures.tar.gz failures/failures.tar.gz.gpg
+            exit 0
+          fi
+          rm -f failures/failures.tar.gz
+          echo "encrypted=true" >> "$GITHUB_OUTPUT"
+
+      - name: Upload the encrypted failures
+        if: steps.encrypt.outputs.encrypted == 'true'
+        uses: actions/upload-artifact@v7
+        with:
+          name: fuzz-failures-encrypted
+          path: failures/failures.tar.gz.gpg
+          retention-days: 14
+
+      - name: Fail on a crashing harness
+        if: steps.report.outputs.failed == 'true'
+        run: |
+          echo "::error::at least one harness failed; see the summary for which"
+          exit 1
