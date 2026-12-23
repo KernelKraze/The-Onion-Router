@@ -9,9 +9,10 @@ entry of that kind the script puts one fix back to its broken form, rebuilds,
 and runs the test that is meant to guard it. A test that still passes means
 the fix could be reverted unnoticed, and the entry is reported as MISSED.
 
-One change has no entry because no test reaches it: threadpool_stop_threads()
-waits on n_workers_alive instead of n_workers_running, which differs only
-after thread start has timed out (30 s).
+Two changes have no entry. threadpool_stop_threads() waits on n_workers_alive
+instead of n_workers_running, which differs only after thread start has timed
+out (30 s). compiler_a64.c writes 4-byte instructions only, so its stores are
+aligned with and without the memcpy().
 
 Set MUTATION_MAKE_ARGS to pass extra arguments to make (the Apple archiver
 override on macOS, for example). Exits 1 if any entry is MISSED, stale or
@@ -53,7 +54,6 @@ CONSDIFFMGR = 'src/feature/dircache/consdiffmgr.c'
 MICRODESC = 'src/feature/nodelist/microdesc.c'
 RELAY_MSG = 'src/core/or/relay_msg.c'
 BINASCII = 'src/lib/encoding/binascii.c'
-EQUIX_A64 = 'src/ext/equix/hashx/src/compiler_a64.c'
 EQUIX_X86 = 'src/ext/equix/hashx/src/compiler_x86.c'
 OPENSSL_MGT = 'src/lib/crypt_ops/crypto_openssl_mgt.c'
 
@@ -95,7 +95,6 @@ class Entry:
 
 
 X86_64 = ('x86_64', 'AMD64')
-AARCH64 = ('aarch64', 'arm64')
 
 ENTRIES: List[Entry] = [
     Entry('microdesc: reconcile on cache load', MICRODESC,
@@ -247,15 +246,6 @@ ENTRIES: List[Entry] = [
           '  if (!src || !dest)\n'
           '    return -1;\n',
           'asan', UBSAN_GATE, env=ASAN_NO_LEAKS),
-    Entry('equix: unaligned immediates (aarch64)', EQUIX_A64,
-          '#define EMIT_U32(p,x) do {           \\\n'
-          '\t\tuint32_t emit_val_ = (x);    \\\n'
-          '\t\tmemcpy(p, &emit_val_, sizeof(emit_val_)); \\\n'
-          '\t\tp += sizeof(emit_val_);      \\\n'
-          '\t} while (0)\n',
-          '#define EMIT_U32(p,x) *((uint32_t*)(p)) = x; '
-          'p += sizeof(uint32_t)\n',
-          'asan', UBSAN_GATE, env=ASAN_NO_LEAKS, arch=AARCH64),
     Entry('equix: unaligned immediates (x86_64)', EQUIX_X86,
           '#define EMIT_UINT(p,type,x) do {     \\\n'
           '\t\ttype emit_val_ = (type)(x);  \\\n'
@@ -362,6 +352,10 @@ def first_error(out):
 
 
 def evidence(out, rc):
+    # ubsan_gate.sh repeats the reports that it does not accept.
+    for line in out.splitlines():
+        if line.startswith('::error::'):
+            return line[len('::error::'):].strip()[:120]
     for line in out.splitlines():
         if any(k in line for k in ('FAIL', 'failed', 'Assertion',
                                    'runtime error:', 'Sanitizer',
