@@ -36,7 +36,9 @@ jobs:
             cc: clang
           - os: macos-15
             cc: clang
-          - os: macos-26
+          # Intel: arm64 macOS runners are scarce, and GitHub cancels a job
+          # that waits 15 minutes for one. macos-15 covers arm64.
+          - os: macos-26-intel
             cc: clang
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
@@ -767,8 +769,8 @@ jobs:
             - Ubuntu 24.04 (clang)
             - Ubuntu 22.04 arm64 (gcc)
             - Ubuntu 24.04 arm64 (clang)
-            - macOS 15 (clang)
-            - macOS 26 (clang)
+            - macOS 15 arm64 (clang)
+            - macOS 26 x86_64 (clang)
             - Raspberry Pi aarch64 (arm64 container)
             - Windows mingw64 (production only)
 
@@ -784,7 +786,7 @@ jobs:
               `apt install libasan6`
             - tor-debug-raspberry-pi-aarch64
               `apt install libasan8`
-            - tor-debug-macos-15-clang, tor-debug-macos-26-clang
+            - tor-debug-macos-15-clang, tor-debug-macos-26-intel-clang
               libclang_rt.asan_osx_dynamic.dylib, from a matching Xcode or
               LLVM install; there is no package for it on its own
             - tor-debug-ubuntu-24.04-clang, tor-debug-ubuntu-24.04-arm-clang
