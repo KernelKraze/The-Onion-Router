@@ -25,6 +25,7 @@ MOCK_DECL(struct workqueue_entry_t *, cpuworker_queue_work, (
                     enum workqueue_priority_t priority,
                     enum workqueue_reply_t (*fn)(void *, void *),
                     void (*reply_fn)(void *),
+                    void (*free_fn)(void *),
                     void *arg));
 
 struct create_cell_t;

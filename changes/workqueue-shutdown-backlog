@@ -1,0 +1,4 @@
+  o Minor bugfixes (worker threads):
+    - Stop taking queued work once the thread pool is shutting down, so that
+      a relay with many pending circuit handshakes exits without running
+      them all first. Bugfix on 0.4.8.13.

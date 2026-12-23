@@ -16,14 +16,12 @@
 
 #include "lib/crypt_ops/crypto_init.h"
 
-#include "lib/crypt_ops/crypto_cipher.h"
 #include "lib/crypt_ops/crypto_curve25519.h"
 #include "lib/crypt_ops/crypto_dh.h"
 #include "lib/crypt_ops/crypto_ed25519.h"
 #include "lib/crypt_ops/crypto_openssl_mgt.h"
 #include "lib/crypt_ops/crypto_nss_mgt.h"
 #include "lib/crypt_ops/crypto_rand.h"
-#include "lib/crypt_ops/crypto_rsa.h"
 #include "lib/crypt_ops/crypto_sys.h"
 #include "lib/crypt_ops/crypto_options_st.h"
 #include "lib/conf/conftypes.h"
@@ -103,54 +101,6 @@ crypto_global_init(int useAccel, const char *accelName, const char *accelDir)
 #ifdef ENABLE_OPENSSL
     if (crypto_openssl_late_init(useAccel, accelName, accelDir) < 0)
       return -1;
-
-#if OPENSSL_VERSION_NUMBER >= 0x30000000L
-    /* OpenSSL 3.x providers are initialized lazily on first use.
-     * Doing that from a worker thread races with other threads and
-     * can crash.  Force the RSA provider to initialize now, before
-     * the thread pool is created. */
-    {
-      crypto_pk_t *warmup_key = crypto_pk_new();
-      if (warmup_key) {
-        /* Say so when this does not happen. Skipping it silently leaves
-         * the generator to be initialized by whichever worker thread signs
-         * first, which is the crash this exists to prevent, and nothing
-         * else would report that the guard is missing. */
-        if (crypto_pk_generate_key_with_bits(warmup_key, 1024) == 0) {
-          unsigned char dummy_msg[20] = {0};
-          /* Sized for the 1024-bit key above: crypto_pk_private_sign()
-           * asserts that this is at least the length of the modulus. */
-          unsigned char dummy_sig[128];
-          if (crypto_pk_private_sign(warmup_key, (char*)dummy_sig,
-                                     sizeof(dummy_sig),
-                                     (char*)dummy_msg,
-                                     sizeof(dummy_msg)) < 0) {
-            log_warn(LD_CRYPTO, "Could not sign with a throwaway key to "
-                     "initialize OpenSSL's random generator up front. It "
-                     "will be initialized on first use instead.");
-          }
-        } else {
-          log_warn(LD_CRYPTO, "Could not generate a throwaway key to "
-                   "initialize OpenSSL's random generator up front. It "
-                   "will be initialized on first use instead.");
-        }
-        crypto_pk_free(warmup_key);
-      }
-
-      unsigned char dummy_key[32] = {0};
-      unsigned char dummy_iv[16] = {0};
-      crypto_cipher_t *cipher;
-
-      cipher = crypto_cipher_new_with_iv_and_bits(dummy_key, dummy_iv, 128);
-      crypto_cipher_free(cipher);
-
-      cipher = crypto_cipher_new_with_iv_and_bits(dummy_key, dummy_iv, 192);
-      crypto_cipher_free(cipher);
-
-      cipher = crypto_cipher_new_with_iv_and_bits(dummy_key, dummy_iv, 256);
-      crypto_cipher_free(cipher);
-    }
-#endif /* OPENSSL_VERSION_NUMBER >= 0x30000000L */
 #else
     (void)useAccel;
     (void)accelName;

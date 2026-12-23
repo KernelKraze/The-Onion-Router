@@ -350,45 +350,6 @@ protocol_list_supports_protocol(const char *list, protocol_type_t tp,
   return contains;
 }
 
-/**
- * Return true iff "list" encodes a protocol list that includes support for
- * the indicated protocol and version, or some later version.
- *
- * If the protocol list is unparseable, treat it as if it defines no
- * protocols, and return 0.
- */
-int
-protocol_list_supports_protocol_or_later(const char *list,
-                                         protocol_type_t tp,
-                                         uint32_t version)
-{
-  /* NOTE: This is a pretty inefficient implementation. If it ever shows
-   * up in profiles, we should memoize it.
-   */
-  smartlist_t *protocols = parse_protocol_list(list);
-  if (!protocols) {
-    return 0;
-  }
-  const char *pr_name = protocol_type_to_str(tp);
-
-  int contains = 0;
-  const uint64_t mask = bitmask_for_range(version, 63);
-
-  SMARTLIST_FOREACH_BEGIN(protocols, proto_entry_t *, proto) {
-    if (strcasecmp(proto->name, pr_name))
-      continue;
-    if (0 != (proto->bitmask & mask)) {
-      contains = 1;
-      goto found;
-    }
-  } SMARTLIST_FOREACH_END(proto);
-
- found:
-  SMARTLIST_FOREACH(protocols, proto_entry_t *, ent, proto_entry_free(ent));
-  smartlist_free(protocols);
-  return contains;
-}
-
 /*
  * XXX START OF HAZARDOUS ZONE XXX
  */
@@ -523,8 +484,17 @@ protover_get_supported_protocols(void)
 const char *
 protover_get_recommended_client_protocols(void)
 {
-  return "Cons=2 Desc=2 DirCache=2 FlowCtrl=1-2 HSDir=2 HSIntro=4 HSRend=2 "
-         "Link=4-5 Microdesc=2 Relay=2-4";
+  return
+    "Cons=2 "
+    "Desc=2-4 "
+    "DirCache=2 "
+    "FlowCtrl=1-2 "
+    "HSDir=2 "
+    "HSIntro=4 "
+    "HSRend=2 "
+    "Link=4-5 "
+    "Microdesc=2-3 "
+    "Relay=2-6";
 }
 
 /** Return the recommended relay protocols list that directory authorities
@@ -532,8 +502,18 @@ protover_get_recommended_client_protocols(void)
 const char *
 protover_get_recommended_relay_protocols(void)
 {
-  return "Cons=2 Desc=2 DirCache=2 FlowCtrl=1-2 HSDir=2 HSIntro=4-5 HSRend=2 "
-         "Link=4-5 LinkAuth=3 Microdesc=2 Relay=2-4";
+  return
+    "Cons=2 "
+    "Desc=2-4 "
+    "DirCache=2 "
+    "FlowCtrl=1-2 "
+    "HSDir=2 "
+    "HSIntro=4-5 "
+    "HSRend=2 "
+    "Link=4-5 "
+    "LinkAuth=3 "
+    "Microdesc=2-3 "
+    "Relay=2-6";
 }
 
 /** Return the required client protocols list that directory authorities
@@ -541,7 +521,13 @@ protover_get_recommended_relay_protocols(void)
 const char *
 protover_get_required_client_protocols(void)
 {
-  return "Cons=2 Desc=2 FlowCtrl=1 Link=4 Microdesc=2 Relay=2";
+  return
+    "Cons=2 "
+    "Desc=2 "
+    "FlowCtrl=1 "
+    "Link=4 "
+    "Microdesc=2 "
+    "Relay=2";
 }
 
 /** Return the required relay protocols list that directory authorities
@@ -549,8 +535,18 @@ protover_get_required_client_protocols(void)
 const char *
 protover_get_required_relay_protocols(void)
 {
-  return "Cons=2 Desc=2 DirCache=2 FlowCtrl=1-2 HSDir=2 HSIntro=4-5 HSRend=2 "
-         "Link=4-5 LinkAuth=3 Microdesc=2 Relay=2-4";
+  return
+    "Cons=2 "
+    "Desc=2 "
+    "DirCache=2 "
+    "FlowCtrl=1-2 "
+    "HSDir=2 "
+    "HSIntro=4-5 "
+    "HSRend=2 "
+    "Link=4-5 "
+    "LinkAuth=3 "
+    "Microdesc=2 "
+    "Relay=2-4";
 }
 
 /*

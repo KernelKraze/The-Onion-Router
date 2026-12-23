@@ -3,7 +3,7 @@ dnl Copyright (c) 2004-2006, Roger Dingledine, Nick Mathewson
 dnl Copyright (c) 2007-2019, The Tor Project, Inc.
 dnl See LICENSE for licensing information
 
-AC_PREREQ([2.63])
+AC_PREREQ([2.70])
 AC_INIT([tor],[0.5.0.0-alpha-dev])
 AC_CONFIG_SRCDIR([src/app/main/tor_main.c])
 AC_CONFIG_MACRO_DIR([m4])
@@ -492,6 +492,17 @@ dnl Before autoconf 2.70, AC_PROG_CC_C99 is supposedly necessary for some
 dnl compilers if you want C99 support. Starting with 2.70, it is obsolete and
 dnl forbidden.
 m4_version_prereq([2.70], [:], [AC_PROG_CC_C99])
+
+# Check whether our TOR_COMPILE_WITH_CFLAGS test actually works.
+# Do this by trying it with no flags at all.
+#
+# If it doesn't, then there is a compatibility error, likely causing
+# a return of #41482.
+AC_MSG_CHECKING([whether our cflag compatibility tester works])
+TOR_TRY_COMPILE_WITH_CFLAGS([], [], [AC_MSG_RESULT(yes)],
+      [AC_MSG_RESULT(no)
+      tor_incr_n_warnings
+      AC_MSG_WARN(We cannot test for C flag compatibility: This will prevent us from enabling important options, including hardening.)])
 
 AC_CACHE_CHECK([for Python 3], [tor_cv_PYTHON],
    [AC_PATH_PROGS_FEATURE_CHECK([PYTHON], [ \
@@ -1351,7 +1362,7 @@ if test "x$enable_pic" = "xyes"; then
 fi
 
 if test "x$enable_gcc_hardening" != "xno"; then
-    CFLAGS="$CFLAGS -U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=2"
+    AX_ADD_FORTIFY_SOURCE
     if test "x$have_clang" = "xyes"; then
         TOR_CHECK_CFLAGS(-Qunused-arguments)
     fi
@@ -1527,6 +1538,12 @@ dnl Check for libseccomp
 if test "x$enable_seccomp" != "xno"; then
   AC_CHECK_HEADERS([seccomp.h])
   AC_SEARCH_LIBS(seccomp_init, [seccomp])
+
+  AC_CHECK_DECL(SYS_SECCOMP,
+     [AC_DEFINE(HAVE_SYS_SECCOMP, 1, [Is SYS_SECCOMP defined?])],
+     [],
+     [#include <signal.h>]
+  )
 fi
 
 dnl ============================================================

@@ -1,5 +1,3 @@
   o Testing:
-    - Add a deterministic reproducer for the worker thread pool shutdown
-      paths that test_workqueue does not reach: freeing the pool while
-      workers are busy, after they have drained, and with per-thread
-      updates still pending.
+    - Test freeing a worker thread pool while its workers are busy, idle,
+      have an update pending, or have a backlog of work.

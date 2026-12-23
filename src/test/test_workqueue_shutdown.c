@@ -3,19 +3,13 @@
 
 /**
  * \file test_workqueue_shutdown.c
- * \brief Tear a thread pool down from each state it can be in.
+ * \brief Free a thread pool from each state it can be in.
  *
- * test_workqueue keeps its pool running: WQ_RPL_SHUTDOWN only stops one
- * worker from taking more work, and threadpool_free() is never called. That
- * leaves the teardown paths untested, which is where both #41148 and #41209
- * were.
- *
- * The state to tear down from comes from argv[1]:
- *   idle     let the workers drain first, so nothing is running when the
- *            pool goes away
- *   update   queue a per-thread update and free at once, leaving arguments
- *            unconsumed for threadpool_free_() to dispose of
- *   (none)   free while the workers are still busy
+ * argv[1] selects the state:
+ *   (none)   workers are still running work
+ *   idle     workers have finished all work and wait for more
+ *   update   an update is queued that not every worker has run
+ *   backlog  far more work is queued than the workers can finish
  *
  * TOR_TEST_WORKQUEUE_ROUNDS sets how many times to repeat, and
  * TOR_TEST_WORKQUEUE_DEADLINE the seconds to allow, 0 for no limit.
@@ -32,12 +26,16 @@
 #include "lib/crypt_ops/crypto_init.h"
 #include "lib/log/log.h"
 #include "lib/malloc/malloc.h"
+#include "lib/thread/threads.h"
 #include "lib/time/compat_time.h"
 
-/* Rounds to run. A race that shows up now and then needs repetition, but the
- * idle case sleeps in each round, so the default keeps "make check" quick and
- * CI raises it with TOR_TEST_WORKQUEUE_ROUNDS. */
+/* A race needs repetition to show, but the idle case sleeps in each round, so
+ * the default is low enough for "make check". */
 #define N_ROUNDS_DEFAULT 10
+/* Work items to queue in each round. */
+#define N_ITEMS 200
+/* How long each item takes in backlog mode. */
+#define BACKLOG_ITEM_MSEC 20
 
 static int
 n_rounds(void)
@@ -51,12 +49,8 @@ n_rounds(void)
   return N_ROUNDS_DEFAULT;
 }
 
-/* A lost wakeup during teardown does not crash, it waits: the pool sits there
- * with nobody left to signal it. Bound the run so that shows up as a failed
- * test rather than as a job that never ends. A round takes milliseconds when
- * the pool tears down properly, so the default is generous -- but not against
- * valgrind, which costs a hundredfold, so such a caller names its own budget
- * or 0 to go without one. */
+/* A lost wakeup makes threadpool_free() wait forever, so bound the run. The
+ * default is too short for valgrind: set TOR_TEST_WORKQUEUE_DEADLINE there. */
 static void
 set_deadline(int rounds)
 {
@@ -87,16 +81,30 @@ work_fn(void *state, void *arg)
   (void)state; (void)arg;
   return WQ_RPL_REPLY;
 }
+static atomic_counter_t n_slow_items_run;
+static workqueue_reply_t
+slow_work_fn(void *state, void *arg)
+{
+  (void)state; (void)arg;
+  tor_sleep_msec(BACKLOG_ITEM_MSEC);
+  atomic_counter_add(&n_slow_items_run, 1);
+  return WQ_RPL_REPLY;
+}
+static int n_args_freed = 0;
+static void
+free_work_arg(void *arg)
+{
+  tor_free(arg);
+  ++n_args_freed;
+}
 static void
 reply_fn(void *arg)
 {
-  (void)arg;
+  free_work_arg(arg);
 }
 
-/* Update plumbing: a consumed update arg is freed by update_fn (that is
- * the ownership convention); an unconsumed one must be freed by
- * threadpool_free_() through free_update_arg(). Leak checkers verify
- * that both paths fire exactly once per arg. */
+/* update_fn() frees the argument of an update that ran; threadpool_free()
+ * frees the others through free_update_arg(). */
 static void *
 dup_update_arg(void *arg)
 {
@@ -121,19 +129,26 @@ main(int argc, char **argv)
 {
   int idle = (argc > 1 && !strcmp(argv[1], "idle"));
   int update = (argc > 1 && !strcmp(argv[1], "update"));
+  int backlog = (argc > 1 && !strcmp(argv[1], "backlog"));
   init_logging(1);
   if (crypto_global_init(0, NULL, NULL) < 0)
     return 2;
   const int rounds = n_rounds();
   set_deadline(rounds);
+  atomic_counter_init(&n_slow_items_run);
   for (int iter = 1; iter <= rounds; iter++) {
     replyqueue_t *rq = replyqueue_new(0);
     if (!rq) { printf("iter %d: replyqueue_new failed\n", iter); return 2; }
     threadpool_t *tp = threadpool_new(8, rq, new_state, free_state, NULL);
     if (!tp) { printf("iter %d: threadpool_new failed\n", iter); return 2; }
-    for (int i = 0; i < 200; i++)
-      threadpool_queue_work(tp, work_fn, reply_fn, NULL);
-    if (update) {
+    n_args_freed = 0;
+    atomic_counter_exchange(&n_slow_items_run, 0);
+    for (int i = 0; i < N_ITEMS; i++)
+      threadpool_queue_work(tp, backlog ? slow_work_fn : work_fn, reply_fn,
+                            free_work_arg, tor_malloc_zero(8));
+    /* The second update frees the arguments of the first that no worker has
+     * taken yet. */
+    for (int i = 0; update && i < 2; i++) {
       if (threadpool_queue_update(tp, dup_update_arg, update_fn,
                                   free_update_arg, NULL) < 0) {
         printf("iter %d: queue_update failed\n", iter);
@@ -143,6 +158,15 @@ main(int argc, char **argv)
     if (idle)
       tor_sleep_msec(200);
     threadpool_free(tp);
+    if (n_args_freed != N_ITEMS) {
+      printf("iter %d: freed %d of %d work arguments\n",
+             iter, n_args_freed, N_ITEMS);
+      return 1;
+    }
+    if (atomic_counter_get(&n_slow_items_run) == N_ITEMS) {
+      printf("iter %d: ran the whole backlog before exiting\n", iter);
+      return 1;
+    }
     printf("iter %d ok\n", iter);
     fflush(stdout);
   }

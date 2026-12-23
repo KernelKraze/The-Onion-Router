@@ -30,12 +30,8 @@
 #include "lib/evloop/compat_libevent.h"
 #include "lib/evloop/workqueue.h"
 
-#include "lib/crypt_ops/crypto_rand.h"
 #include "lib/crypt_ops/crypto_init.h"
-
-#ifdef ENABLE_OPENSSL
-#include <openssl/crypto.h>
-#endif
+#include "lib/crypt_ops/crypto_rand.h"
 #include "lib/intmath/weakrng.h"
 #include "lib/log/ratelim.h"
 #include "lib/log/log.h"
@@ -101,13 +97,15 @@ struct threadpool_t {
   int exit;
   /** Mutex for controlling worker threads' startup and exit. */
   tor_mutex_t control_lock;
-  /** Condition variable for main thread to wait for all workers to exit. */
-  tor_cond_t workers_finished;
-  /** Number of worker threads currently running. */
+  /** Signaled whenever a worker thread starts or exits. Only the main thread
+   * waits on it. */
+  tor_cond_t worker_count_cond;
+  /** Number of worker threads that have started and not yet exited. Protected
+   * by control_lock. */
   int n_workers_running;
   /** Number of worker threads spawned and not yet exited. Unlike
-   * n_workers_running, this also counts threads that have not reached
-   * their startup registration yet, so shutdown cannot miss them. */
+   * n_workers_running, this counts threads that have not started to run, so
+   * shutdown waits for them too. Protected by control_lock. */
   int n_workers_alive;
 };
 
@@ -132,6 +130,8 @@ struct workqueue_entry_t {
   workqueue_reply_t (*fn)(void *state, void *arg);
   /** Function to run while processing the reply queue. */
   void (*reply_fn)(void *arg);
+  /** Function to free <b>arg</b> if the pool is freed before reply_fn runs. */
+  void (*free_fn)(void *arg);
   /** Argument for the above functions. */
   void *arg;
 };
@@ -177,11 +177,13 @@ static void replyqueue_free_(replyqueue_t *queue);
 static workqueue_entry_t *
 workqueue_entry_new(workqueue_reply_t (*fn)(void*, void*),
                     void (*reply_fn)(void*),
+                    void (*free_fn)(void*),
                     void *arg)
 {
   workqueue_entry_t *ent = tor_malloc_zero(sizeof(workqueue_entry_t));
   ent->fn = fn;
   ent->reply_fn = reply_fn;
+  ent->free_fn = free_fn;
   ent->arg = arg;
   ent->priority = WQ_PRI_HIGH;
   return ent;
@@ -201,6 +203,18 @@ workqueue_entry_free_(workqueue_entry_t *ent)
     return;
   memset(ent, 0xf0, sizeof(*ent));
   tor_free(ent);
+}
+
+/**
+ * Release <b>ent</b> and its argument, without running its reply function.
+ * Call only when <b>ent</b> is not on any queue.
+ */
+static void
+workqueue_entry_discard(workqueue_entry_t *ent)
+{
+  if (ent->free_fn)
+    ent->free_fn(ent->arg);
+  workqueue_entry_free(ent);
 }
 
 /**
@@ -296,17 +310,13 @@ worker_thread_main(void *thread_)
   workqueue_entry_t *work;
   workqueue_reply_t result;
 
-  (void) get_thread_fast_rng();
-
   tor_mutex_acquire(&pool->control_lock);
   pool->n_workers_running++;
   log_debug(LD_GENERAL, "Worker thread %u/%u has started [TID: %lu].",
             pool->n_workers_running, pool->n_threads_max,
             tor_get_thread_id());
 
-  /* Signal startup; main thread waits until all workers report in. */
-  tor_cond_signal_one(&pool->workers_finished);
-
+  tor_cond_signal_one(&pool->worker_count_cond);
   tor_mutex_release(&pool->control_lock);
 
   /* Wait until all worker threads have started.
@@ -317,12 +327,16 @@ worker_thread_main(void *thread_)
             tor_get_thread_id());
 
   while (1) {
-    /* Exit thread when signaled to exit */
-    if (pool->exit)
-      goto exit_free_state;
+    /* Pool shutdown bypasses work callbacks, so release the worker's state
+     * here. Callbacks requesting their own shutdown handle their state. */
+    if (pool->exit) {
+      pool->free_thread_state_fn(thread->state);
+      thread->state = NULL;
+      goto exit;
+    }
 
     /* lock must be held at this point. */
-    while (worker_thread_has_work(thread)) {
+    while (!pool->exit && worker_thread_has_work(thread)) {
       /* lock must be held at this point. */
       if (thread->in_pool->generation != thread->generation) {
         void *arg = thread->in_pool->update_args[thread->index];
@@ -361,14 +375,14 @@ worker_thread_main(void *thread_)
         goto exit;
     }
     /* At this point the lock is held, and there is no work in this thread's
-     * queue. */
+     * queue, or the pool is shutting down. */
 
     /* TODO: support an idle-function */
 
-    /* An exit signal sent while this thread was busy in a work function
-     * had no waiter and is gone; recheck the flag before sleeping. */
+    /* The exit signal has no waiter if it is sent while this thread runs a
+     * work function, so recheck the flag before sleeping. */
     if (pool->exit)
-      goto exit_free_state;
+      continue;
 
     /* Okay. Now, wait till somebody has work for us. */
     if (tor_cond_wait(&pool->condition, &pool->lock, NULL) < 0) {
@@ -376,26 +390,15 @@ worker_thread_main(void *thread_)
     }
   }
 
-exit_free_state:
-  /* A worker stopped by the pool's exit flag still owns its state; free
-   * it here. A worker exiting because a work or update function returned
-   * non-REPLY skips this: by convention that function has taken ownership
-   * of the state (see workqueue_do_shutdown() in test_workqueue.c). */
-  if (pool->free_thread_state_fn && thread->state) {
-    pool->free_thread_state_fn(thread->state);
-    thread->state = NULL;
-  }
-
 exit:
-  crypto_thread_cleanup();
-
-#ifdef ENABLE_OPENSSL
-  OPENSSL_thread_stop();
-#endif
-
   tor_mutex_release(&pool->lock);
 
-  /* Signal on every exit to avoid lost wakeups. */
+  /* This thread is detached. Once it reports its exit below, the main thread
+   * may clean up the crypto library at any time. */
+  crypto_thread_cleanup();
+
+  /* The main thread may free the pool as soon as control_lock is released
+   * below, so this must be the last use of it. */
   tor_mutex_acquire(&pool->control_lock);
   pool->n_workers_running--;
   pool->n_workers_alive--;
@@ -404,7 +407,7 @@ exit:
             pool->n_workers_running, pool->n_threads_max,
             tor_get_thread_id());
 
-  tor_cond_signal_all(&pool->workers_finished);
+  tor_cond_signal_one(&pool->worker_count_cond);
 
   tor_mutex_release(&pool->control_lock);
 }
@@ -471,6 +474,10 @@ workerthread_free_(workerthread_t *thread)
  * receive as its argument the same <b>arg</b> object.  It's the reply
  * function's responsibility to free the work object.
  *
+ * If the pool is freed before <b>reply_fn</b> runs, <b>free_fn</b> is run on
+ * <b>arg</b> in the main thread instead, whether or not <b>fn</b> has run. It
+ * must not use the pool. It may be NULL if <b>arg</b> needs no cleanup.
+ *
  * On success, return a workqueue_entry_t object that can be passed to
  * workqueue_entry_cancel(). On failure, return NULL.  (Failure is not
  * currently possible, but callers should check anyway.)
@@ -487,12 +494,13 @@ threadpool_queue_work_priority(threadpool_t *pool,
                                workqueue_priority_t prio,
                                workqueue_reply_t (*fn)(void *, void *),
                                void (*reply_fn)(void *),
+                               void (*free_fn)(void *),
                                void *arg)
 {
   tor_assert(((int)prio) >= WORKQUEUE_PRIORITY_FIRST &&
              ((int)prio) <= WORKQUEUE_PRIORITY_LAST);
 
-  workqueue_entry_t *ent = workqueue_entry_new(fn, reply_fn, arg);
+  workqueue_entry_t *ent = workqueue_entry_new(fn, reply_fn, free_fn, arg);
   ent->on_pool = pool;
   ent->pending = 1;
   ent->priority = prio;
@@ -513,9 +521,11 @@ workqueue_entry_t *
 threadpool_queue_work(threadpool_t *pool,
                       workqueue_reply_t (*fn)(void *, void *),
                       void (*reply_fn)(void *),
+                      void (*free_fn)(void *),
                       void *arg)
 {
-  return threadpool_queue_work_priority(pool, WQ_PRI_HIGH, fn, reply_fn, arg);
+  return threadpool_queue_work_priority(pool, WQ_PRI_HIGH,
+                                        fn, reply_fn, free_fn, arg);
 }
 
 /**
@@ -616,9 +626,6 @@ threadpool_start_threads(threadpool_t *pool, int n)
 
     void *state = pool->new_thread_state_fn(pool->new_thread_state_arg);
 
-    /* Count the thread as alive before spawning it, so that a thread
-     * which starts but has not registered itself yet is already visible
-     * to the shutdown wait in threadpool_stop_threads(). */
     tor_mutex_acquire(&pool->control_lock);
     pool->n_workers_alive++;
     tor_mutex_release(&pool->control_lock);
@@ -634,33 +641,24 @@ threadpool_start_threads(threadpool_t *pool, int n)
       tor_mutex_release(&pool->control_lock);
       pool->free_thread_state_fn(state);
       status = -1;
-      tor_mutex_release(&pool->lock);
-      return status;
+      goto check_status;
       //LCOV_EXCL_STOP
     }
     thr->index = pool->n_threads;
     pool->threads[pool->n_threads++] = thr;
   }
 
-  /* Keep holding pool->lock while waiting for workers to start.
-   * This ensures workers block on pool->lock until all have reported
-   * startup, preventing the race where work is queued before workers
-   * enter their wait state. */
-  tor_mutex_acquire(&pool->control_lock);
-
   struct timeval tv = {.tv_sec = 30, .tv_usec = 0};
 
-  while (pool->n_workers_running < pool->n_threads_max) {
-    status = tor_cond_wait(&pool->workers_finished, &pool->control_lock, &tv);
-    if (status != 0) {
-      break;
-    }
-  }
+  /* Wait for every thread to confirm that it has started. Wait max 30 seconds
+   * for each confirmation. The threads can't take work yet: they block on
+   * pool->lock. */
+  tor_mutex_acquire(&pool->control_lock);
+  while (status == 0 && pool->n_workers_running < pool->n_threads)
+    status = tor_cond_wait(&pool->worker_count_cond, &pool->control_lock, &tv);
+  tor_mutex_release(&pool->control_lock);
 
-  /* Now release pool->lock to allow workers to proceed into their
-   * wait state. */
-  tor_mutex_release(&pool->lock);
-
+check_status:
   switch (status) {
   case 0:
     log_debug(LD_GENERAL, "Starting worker threads finished.");
@@ -678,17 +676,14 @@ threadpool_start_threads(threadpool_t *pool, int n)
 
   log_debug(LD_GENERAL, "Signaled the worker threads to enter the work loop.");
 
+  /* If we had an error, let the worker threads (if any) exit directly. */
   if (status != 0) {
-    /* Need pool->lock to set exit flag */
-    tor_mutex_release(&pool->control_lock);
-    tor_mutex_acquire(&pool->lock);
     pool->exit = 1;
-    tor_cond_signal_all(&pool->condition);
-    tor_mutex_release(&pool->lock);
     log_debug(LD_GENERAL, "Signaled the worker threads to exit...");
-  } else {
-    tor_mutex_release(&pool->control_lock);
   }
+
+  /* Let worker threads enter the work loop. */
+  tor_mutex_release(&pool->lock);
 
   return status;
 }
@@ -712,13 +707,8 @@ threadpool_stop_threads(threadpool_t *pool)
   tor_mutex_release(&pool->lock);
 
   tor_mutex_acquire(&pool->control_lock);
-
-  while (pool->n_workers_alive > 0) {
-    log_debug(LD_GENERAL, "Waiting for %d worker threads to exit...",
-              pool->n_workers_alive);
-    tor_cond_wait(&pool->workers_finished, &pool->control_lock, NULL);
-  }
-
+  while (pool->n_workers_alive > 0)
+    tor_cond_wait(&pool->worker_count_cond, &pool->control_lock, NULL);
   tor_mutex_release(&pool->control_lock);
 
   log_debug(LD_GENERAL, "All worker threads have exited.");
@@ -743,10 +733,8 @@ threadpool_new(int n_threads,
   tor_mutex_init_nonrecursive(&pool->lock);
   tor_cond_init(&pool->condition);
   tor_mutex_init_nonrecursive(&pool->control_lock);
-  tor_cond_init(&pool->workers_finished);
+  tor_cond_init(&pool->worker_count_cond);
   pool->exit = 0;
-  pool->n_workers_running = 0;
-  pool->n_workers_alive = 0;
 
   unsigned i;
   for (i = WORKQUEUE_PRIORITY_FIRST; i <= WORKQUEUE_PRIORITY_LAST; ++i) {
@@ -771,6 +759,9 @@ threadpool_new(int n_threads,
 
 /**
  * Free up the resources allocated by worker threads, worker thread pool, ...
+ *
+ * Wait for each worker to finish the work function it is running. Work that no
+ * worker has started is freed without being run.
  */
 void
 threadpool_free_(threadpool_t *pool)
@@ -783,7 +774,7 @@ threadpool_free_(threadpool_t *pool)
   log_debug(LD_GENERAL, "Beginning to clean up...");
 
   tor_cond_uninit(&pool->condition);
-  tor_cond_uninit(&pool->workers_finished);
+  tor_cond_uninit(&pool->worker_count_cond);
   tor_mutex_uninit(&pool->lock);
   tor_mutex_uninit(&pool->control_lock);
 
@@ -795,25 +786,18 @@ threadpool_free_(threadpool_t *pool)
   }
 
   if (pool->update_args) {
-    if (!pool->free_update_arg_fn) {
-      log_warn(LD_GENERAL, "Freeing pool->update_args not possible. "
-                           "pool->free_update_arg_fn is not set.");
-    } else {
-      for (int i = 0; i < pool->n_threads; ++i) {
-        if (pool->update_args[i])
-          pool->free_update_arg_fn(pool->update_args[i]);
-      }
+    for (int i = 0; i < pool->n_threads; ++i) {
+      if (pool->update_args[i] && pool->free_update_arg_fn)
+        pool->free_update_arg_fn(pool->update_args[i]);
     }
     tor_free(pool->update_args);
   }
 
-  for (unsigned i = WORKQUEUE_PRIORITY_FIRST;
-       i <= WORKQUEUE_PRIORITY_LAST; ++i) {
+  for (int i = WORKQUEUE_PRIORITY_FIRST; i <= WORKQUEUE_PRIORITY_LAST; ++i) {
     workqueue_entry_t *work;
-    while (!TOR_TAILQ_EMPTY(&pool->work[i])) {
-      work = TOR_TAILQ_FIRST(&pool->work[i]);
+    while ((work = TOR_TAILQ_FIRST(&pool->work[i]))) {
       TOR_TAILQ_REMOVE(&pool->work[i], work, next_work);
-      workqueue_entry_free(work);
+      workqueue_entry_discard(work);
     }
   }
 
@@ -884,7 +868,7 @@ replyqueue_free_(replyqueue_t *queue)
   while (!TOR_TAILQ_EMPTY(&queue->answers)) {
     work = TOR_TAILQ_FIRST(&queue->answers);
     TOR_TAILQ_REMOVE(&queue->answers, work, next_work);
-    workqueue_entry_free(work);
+    workqueue_entry_discard(work);
   }
 
   /* We get here from replyqueue_new() too, on the path where

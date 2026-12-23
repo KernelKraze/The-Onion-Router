@@ -15,6 +15,7 @@
 #include "feature/hs/hs_ob.h"
 #include "core/crypto/hs_ntor.h"
 #include "core/or/congestion_control_common.h"
+#include "lib/crypt_ops/crypto_curve25519.h"
 
 #include "core/or/origin_circuit_st.h"
 
@@ -48,6 +49,7 @@ compute_introduce_mac(const uint8_t *encoded_cell, size_t encoded_cell_len,
   tor_assert(mac_key);
   tor_assert(mac_out);
   tor_assert(mac_out_len >= DIGEST256_LEN);
+  tor_assert(encrypted_len >= DIGEST256_LEN);
 
   /* Compute the size of the message which is basically the entire cell until
    * the MAC field of course. */
@@ -896,6 +898,9 @@ get_introduce2_keys_and_verify_mac(hs_cell_introduce2_data_t *data,
   if (BUG(encrypted_section_len < DIGEST256_LEN)) {
     return NULL;
   }
+  if (BUG(data->payload_len < encrypted_section_len)) {
+    return NULL;
+  }
 
   /* Validate MAC from the cell and our computed key material. The MAC field
    * in the cell is at the end of the encrypted section. */
@@ -905,6 +910,7 @@ get_introduce2_keys_and_verify_mac(hs_cell_introduce2_data_t *data,
 
     /* The MAC field is at the very end of the ENCRYPTED section. */
     size_t mac_offset = encrypted_section_len - sizeof(mac);
+
     /* Compute the MAC. Use the entire encoded payload with a length up to the
      * ENCRYPTED section. */
     compute_introduce_mac(data->payload,
@@ -1019,9 +1025,16 @@ hs_cell_parse_introduce2(hs_cell_introduce2_data_t *data,
     goto done;
   }
 
-  /* Check our replay cache for this introduction point. */
-  if (replaycache_add_test_and_elapsed(data->replay_cache, encrypted_section,
-                                       encrypted_section_len, &elapsed)) {
+  /* Bound insertions even between periodic introduction point expiry checks.
+   * Retain existing entries until this introduction point is destroyed. */
+  if (replay_cache_count(data->replay_cache) >= ip->introduce2_max) {
+    goto done;
+  }
+
+  /* Reject known replays before authentication, but do not cache a new cell
+   * until all cell validation has succeeded. */
+  if (replaycache_test_and_elapsed(data->replay_cache, encrypted_section,
+                                   encrypted_section_len, &elapsed)) {
     log_warn(LD_REND, "Possible replay detected! An INTRODUCE2 cell with the "
                       "same ENCRYPTED section was seen %ld seconds ago. "
                       "Dropping cell.", (long int) elapsed);
@@ -1052,6 +1065,10 @@ hs_cell_parse_introduce2(hs_cell_introduce2_data_t *data,
     /* It's symmetric encryption so it's correct to use the ENCRYPTED length
      * for decryption. Computes the length of ENCRYPTED_DATA meaning removing
      * the CLIENT_PK and MAC length. */
+    if (BUG(encrypted_section_len <
+            (sizeof(data->rdv_data.client_pk) + DIGEST256_LEN))) {
+      goto done;
+    }
     size_t encrypted_data_len =
       encrypted_section_len -
       (sizeof(data->rdv_data.client_pk) + DIGEST256_LEN);
@@ -1084,6 +1101,14 @@ hs_cell_parse_introduce2(hs_cell_introduce2_data_t *data,
   memcpy(data->rdv_data.onion_pk.public_key,
          trn_cell_introduce_encrypted_getconstarray_onion_key(enc_cell),
          CURVE25519_PUBKEY_LEN);
+  if (!curve25519_public_key_is_ok(&data->rdv_data.onion_pk)) {
+    log_fn(LOG_PROTOCOL_WARN, LD_REND,
+           "Invalid rendezvous onion key in INTRODUCE2 cell on "
+           "circuit %u for service %s. Dropping cell.",
+           TO_CIRCUIT(circ)->n_circ_id,
+           safe_str_client(service->onion_address));
+    goto done;
+  }
   memcpy(data->rdv_data.rendezvous_cookie,
          trn_cell_introduce_encrypted_getconstarray_rend_cookie(enc_cell),
          sizeof(data->rdv_data.rendezvous_cookie));
@@ -1125,6 +1150,12 @@ hs_cell_parse_introduce2(hs_cell_introduce2_data_t *data,
   if (data->rdv_data.cc_enabled && !congestion_control_enabled()) {
     goto done;
   }
+
+  /* Only validated cells consume cache space and count towards cache-based
+   * rotation. Keep these even if the caller rejects the rendezvous cookie:
+   * its replay cache expires entries, while this cache must not. */
+  replaycache_add_and_test(data->replay_cache, encrypted_section,
+                          encrypted_section_len);
 
   /* Success. */
   ret = 0;

@@ -22,16 +22,30 @@
 # See LICENSE for licence information.
 
 include:
-  - template: Jobs/SAST.gitlab-ci.yml
+  - project: micah/ci-templates
+    file: llm-security-scan.yml
+
+# When a branch has an open merge request, run one MR pipeline rather than
+# creating both a push pipeline and an MR pipeline. Keep all other pipeline
+# types, including the scheduled deep scan.
+workflow:
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
+    - if: '$CI_COMMIT_BRANCH && $CI_OPEN_MERGE_REQUESTS && $CI_PIPELINE_SOURCE == "push"'
+      when: never
+    - when: always
 
 # These variables are set everywhere, unconditionally.
 variables:
   TERM: "ansi"
   DEBUG_CI: "yes"
-  GITLAB_ADVANCED_SAST_ENABLED: "true"
-  GITLAB_ADVANCED_SAST_CPP_ENABLED: "true"
-  SAST_EXCLUDED_PATHS: "spec,test,tests,tmp"
-  SAST_COMPILATION_DATABASE: "compile_commands.json"
+
+stages:
+  - build
+  - test
+  - security_scan
+  - security_gate
+  - deploy
 
 # This template is for exporting ephemeral things from the scripts.  By
 # convention we expect our scripts to copy stuff into artifacts/, rather than
@@ -49,6 +63,13 @@ variables:
 .x86-64-template: &x86-64-template
   tags:
     - amd64
+
+# Normal Tor CI jobs must opt in to merge request pipelines. Without these
+# rules, GitLab excludes jobs that do not define rules from MR pipelines.
+.normal-ci-rules: &normal-ci-rules
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
+    - when: on_success
 
 # This template should be usable on any system that's based on apt.
 .apt-template: &apt-template |
@@ -70,8 +91,7 @@ variables:
 
 # This template sets us up for Debian system in particular.
 .debian-template: &debian-template
-  <<: *artifacts-template
-  <<: *x86-64-template
+  <<: [*artifacts-template, *x86-64-template, *normal-ci-rules]
   variables:
     DEBIAN_FRONTEND: "noninteractive"
   # TODO: Using "cache" in this way speeds up our downloads.  It would be
@@ -117,9 +137,9 @@ variables:
     - |
       if [ "$CHUTNEY" = yes ]; then
         # Use a fixed version of chutney to avoid surprise breakage.
-        CHUTNEY_SHALLOW_SINCE=2026-01-20
-        # main @ 2026-01-21
-        CHUTNEY_COMMIT=3338f5cae5dbce3f6c465326784b8b34952bcd62
+        CHUTNEY_SHALLOW_SINCE=2026-11-08
+        # main @ 2026-11-09
+        CHUTNEY_COMMIT=6036fae4bd94c53e1f72967b9fb6c10d9c7fbd7e
 
         git clone --shallow-since "$CHUTNEY_SHALLOW_SINCE" https://gitlab.torproject.org/tpo/core/chutney.git
         git -C ./chutney checkout "$CHUTNEY_COMMIT"
@@ -137,39 +157,16 @@ debian-minimal:
   image: containers.torproject.org/tpo/tpa/base-images/debian:bookworm
   <<: *debian-template
   script:
-    - apt-get install -y bear
-    - bear -- ./scripts/ci/ci-driver.sh
-    # Cache system headers needed by the Advanced SAST CPP scanner.  The
-    # scanner runs in a minimal container without the build dependencies.
-    # We must NOT copy glibc headers (stdlib.h etc.) as they conflict with
-    # the scanner container's own glibc version.  Only copy headers from
-    # the packages Tor actually depends on.
-    #
-    # Debian multiarch places some headers under /usr/include/<triplet>/
-    # (e.g. zconf.h, opensslconf.h).  We strip the triplet prefix so they
-    # land at the same relative path the compiler expects.
-    - mkdir -p include-cache
-    - |
-      dpkg -L libevent-dev libssl-dev zlib1g-dev liblzma-dev libseccomp-dev libscrypt-dev \
-        | grep '^/usr/include/' \
-        | while IFS= read -r f; do
-            rel="${f#/usr/include/}"
-            stripped=$(echo "$rel" | sed 's|^[^/]*-linux-[^/]*/||')
-            dest="include-cache/$stripped"
-            mkdir -p "$(dirname "$dest")"
-            cp -L "$f" "$dest" 2>/dev/null || true
-          done
+    - ./scripts/ci/ci-driver.sh
   artifacts:
     name: "${CI_PROJECT_PATH}_${CI_JOB_STAGE}_${CI_COMMIT_REF_NAME}_${CI_COMMIT_SHA}"
     expire_in: 1 week
     when: always
     paths:
       - artifacts/
-      - compile_commands.json
       - build/warning_flags
       - build/orconfig.h
       - build/micro-revision.i
-      - include-cache/
 
 # Minimal check on debian/i386: just make, make check.
 #
@@ -327,31 +324,38 @@ rust-latest:
     - cargo clippy --all-features --all-targets -- -D warnings
   after_script:
     - cargo clean
+# LLM security scans run only for protected merge requests, using the
+# protected LLM_SECURITY_API_KEY CI/CD variable.
+llm-security:
+  extends:
+    - .llm-security
+    - .llm-security-protected-merge-request-rules
+  stage: security_scan
 
-#####
-# Override both Advanced SAST jobs to consume the compilation database
-# produced by debian-minimal.
-#
-# GITLAB_ADVANCED_SAST_CPP_ENABLED triggers a separate clangsa-based job
-# (gitlab-advanced-sast-cpp) in addition to the Lightz-based
-# gitlab-advanced-sast job.  The CPP job hard-fails without a CDB; the
-# Lightz job benefits from it for correct .h file language detection.
-gitlab-advanced-sast:
+llm-security-gate:
+  extends:
+    - .llm-security-gate
+    - .llm-security-protected-merge-request-rules
+  stage: security_gate
   needs:
-    - debian-minimal
-  dependencies:
-    - debian-minimal
+    - job: llm-security
+      artifacts: true
 
-gitlab-advanced-sast-cpp:
-  needs:
-    - debian-minimal
-  dependencies:
-    - debian-minimal
+# Opt in through a protected pipeline schedule with
+# LLM_SECURITY_SCHEDULED_DEEP_SCAN=true and define the two budgets there.
+llm-security-deep:
+  extends:
+    - .llm-security-deep
+    - .llm-security-scheduled-deep-rules
+  stage: security_scan
+
+llm-security-deep-gate:
+  extends:
+    - .llm-security-gate
+    - .llm-security-scheduled-deep-rules
+  stage: security_gate
   variables:
-    SAST_COMPILATION_DATABASE: compile_commands_rebased.json
-  before_script:
-    - /cdb-rebase --input compile_commands.json
-                  --output compile_commands_rebased.json
-                  --src "$CI_PROJECT_DIR"
-                  --dst "$CI_PROJECT_DIR"
-                  --extra-argument "-I$CI_PROJECT_DIR/include-cache"
+    LLM_SECURITY_ARTIFACT_DIR: llm-security-deep-artifacts
+  needs:
+    - job: llm-security-deep
+      artifacts: true

@@ -465,6 +465,13 @@ pow_worker_job_free(pow_worker_job_t *job)
   tor_free(job);
 }
 
+/** As pow_worker_job_free(), but takes a void pointer. */
+static void
+pow_worker_job_free_void(void *job)
+{
+  pow_worker_job_free(job);
+}
+
 /**
  * Worker function: This function runs in the main thread, and receives
  * a pow_worker_job_t that the worker thread has already processed.
@@ -560,6 +567,7 @@ hs_pow_queue_work(uint32_t intro_circ_identifier,
   work = cpuworker_queue_work(WQ_PRI_LOW,
                               pow_worker_threadfn,
                               pow_worker_replyfn,
+                              pow_worker_job_free_void,
                               job);
   if (!work) {
     pow_worker_job_free(job);

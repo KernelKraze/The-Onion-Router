@@ -474,6 +474,29 @@ cpuworker_onion_handshake_replyfn(void *work_)
   queue_pending_tasks();
 }
 
+/** Free a handshake job whose reply will never be handled, because the thread
+ * pool is going away. */
+static void
+cpuworker_onion_handshake_freefn(void *work_)
+{
+  cpuworker_job_t *job = work_;
+  or_circuit_t *circ = job->circ;
+
+  tor_assert(total_pending_tasks > 0);
+  --total_pending_tasks;
+
+  if (circ->base_.magic == DEAD_CIRCUIT_MAGIC) {
+    /* circuit_free_() left this circuit for us to free. */
+    circ->base_.magic = 0;
+    tor_free(circ);
+  } else {
+    circ->workqueue_entry = NULL;
+  }
+
+  memwipe(job, 0, sizeof(*job));
+  tor_free(job);
+}
+
 /** Implementation function for onion handshake requests. */
 static workqueue_reply_t
 cpuworker_onion_handshake_threadfn(void *state_, void *work_)
@@ -572,11 +595,13 @@ queue_pending_tasks(void)
   }
 }
 
-/** DOCDOC */
+/** Queue work on the cpuworker thread pool. Arguments are as for
+ * threadpool_queue_work_priority(). */
 MOCK_IMPL(workqueue_entry_t *,
 cpuworker_queue_work,(workqueue_priority_t priority,
                       workqueue_reply_t (*fn)(void *, void *),
                       void (*reply_fn)(void *),
+                      void (*free_fn)(void *),
                       void *arg))
 {
   tor_assert(threadpool);
@@ -585,6 +610,7 @@ cpuworker_queue_work,(workqueue_priority_t priority,
                                         priority,
                                         fn,
                                         reply_fn,
+                                        free_fn,
                                         arg);
 }
 
@@ -649,6 +675,7 @@ assign_onionskin_to_cpuworker(or_circuit_t *circ,
                                       WQ_PRI_HIGH,
                                       cpuworker_onion_handshake_threadfn,
                                       cpuworker_onion_handshake_replyfn,
+                                      cpuworker_onion_handshake_freefn,
                                       job);
   if (!queue_entry) {
     log_warn(LD_BUG, "Couldn't queue work on threadpool");

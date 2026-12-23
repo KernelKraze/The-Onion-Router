@@ -234,6 +234,8 @@ dirserv_load_fingerprint_file(void)
         add_status = RTR_STRIPHSDIR;
     } else if (!strcasecmp(nickname, "!stripv2dir")) {
         add_status = RTR_STRIPV2DIR;
+    } else if (!strcasecmp(nickname, "!pinhsdir")) {
+        add_status = RTR_PINHSDIR;
     }
 
     /* Check if fingerprint is RSA or ed25519 by verifying it. */
@@ -636,6 +638,7 @@ dirserv_set_node_flags_from_authoritative_status(node_t *node,
   node->strip_guard = (authstatus & RTR_STRIPGUARD) ? 1 : 0;
   node->strip_hsdir = (authstatus & RTR_STRIPHSDIR) ? 1 : 0;
   node->strip_v2dir = (authstatus & RTR_STRIPV2DIR) ? 1 : 0;
+  node->pin_hsdir = (authstatus & RTR_PINHSDIR) ? 1 : 0;
 }
 
 /** True iff <b>a</b> is more severe than <b>b</b>. */
@@ -754,6 +757,7 @@ dirserv_add_descriptor(routerinfo_t *ri, const char **msg, const char *source)
       ri->cache_info.annotations_len;
   const int key_pinning = dirauth_get_options()->AuthDirPinKeys;
   *msg = NULL;
+  const or_options_t *options = get_options();
 
   /* If it's too big, refuse it now. Otherwise we'll cache it all over the
    * network and it'll clog everything up. */
@@ -771,8 +775,8 @@ dirserv_add_descriptor(routerinfo_t *ri, const char **msg, const char *source)
   log_info(LD_DIR, "Assessing new descriptor: %s: %s",
            ri->nickname, ri->platform);
 
-  /* For now, TAP keys are still required. */
-  if (! ri->tap_onion_pkey) {
+  /* Until 0.4.8 is gone, TAP keys are still required. */
+  if (options->AuthDirSupport048Clients && !ri->tap_onion_pkey) {
     log_info(LD_DIRSERV, "Rejecting descriptor from %s (source: %s); "
              "it has no TAP key.",
              router_describe(ri), source);
@@ -998,6 +1002,11 @@ directory_remove_invalid(void)
       log_info(LD_DIRSERV, "Router '%s' is now %s v2 directory",
                description, (r & RTR_STRIPV2DIR) ? "stripped of" : "not");
       node->strip_v2dir = (r&RTR_STRIPV2DIR) ? 1: 0;
+    }
+    if (bool_neq((r & RTR_PINHSDIR), node->pin_hsdir)) {
+      log_info(LD_DIRSERV, "Router '%s' is now %s hidden service directory",
+               description, (r & RTR_PINHSDIR) ? "always a" : "not always a");
+      node->pin_hsdir = (r&RTR_PINHSDIR) ? 1: 0;
     }
   } SMARTLIST_FOREACH_END(node);
 

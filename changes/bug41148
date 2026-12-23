@@ -1,0 +1,4 @@
+  o Major bugfixes (threading):
+    - Wait for every worker thread to exit before freeing the thread pool.
+      Previously shutdown could free the pool's locks while workers still
+      used them. Fixes bug 41148; bugfix on 0.4.8.18.

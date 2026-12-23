@@ -157,8 +157,29 @@ struct circuit_t {
    */
   smartlist_t *sendme_last_digests;
 
+  /**
+   * If this is non-0, then this is the crypt_path_t for the hop
+   * which we expect sendme recorded in sendme_last_digests to arrive.
+   *
+   * NOTE: We only compare this pointer for equality.  We never indirect
+   * into it.
+   **/
+  const struct crypt_path_t *sendme_digest_hop;
+
   /** Temporary field used during circuits_handle_oom. */
   uint32_t age_tmp;
+
+  /** Last time this circuit had data.
+   *
+   * When the last cell was flushed out of its cell queues, leaving all of
+   * them empty, or when it was created if that never happened.
+   *
+   * With queued cells, the age of the oldest one tells how idle the circuit
+   * is. This covers the rest of the time when nothing is queued.
+   *
+   * This is a coarse monotonic timestamp like the inserted_timestamp of a
+   * queued cell so we can compare the two. */
+  uint32_t last_data_timestamp;
 
   /** For storage while n_chan is pending (state CIRCUIT_STATE_CHAN_WAIT). */
   struct create_cell_t *n_chan_create_cell;

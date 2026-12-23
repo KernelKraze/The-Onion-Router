@@ -441,6 +441,7 @@ static void
 node_addrs_changed(node_t *node)
 {
   node->last_reachable = node->last_reachable6 = 0;
+  node->reached_ipv4_orport = node->reached_ipv6_orport = 0;
   node->country = -1;
 }
 
@@ -770,11 +771,13 @@ nodelist_set_consensus(const networkstatus_t *ns)
       node->is_possible_guard = rs->is_possible_guard;
       node->is_exit = rs->is_exit;
       if (!authdir) {
-        /* Authdirs treat is_bad_exit specially in that they only assign
-         * it when the descriptor arrives. So when a dir auth is reading
-         * the flags from an existing consensus, don't believe the bit
-         * here, else it will get stuck 'on' forever. */
+        /* Authdirs treat is_bad_exit and is_middle_only specially in
+         * that they only assign it when the descriptor arrives and when
+         * reloading. So when a dir auth is reading the flags from an
+         * existing consensus, don't believe the bit here, else it will
+         * get stuck with the value from the consensus for too long. */
         node->is_bad_exit = rs->is_bad_exit;
+        node->is_middle_only = rs->is_middle_only;
       }
       node->is_hs_dir = rs->is_hs_dir;
       node->ipv6_preferred = 0;
@@ -782,6 +785,10 @@ nodelist_set_consensus(const networkstatus_t *ns)
           (tor_addr_is_null(&rs->ipv6_addr) == 0 ||
            (node->md && tor_addr_is_null(&node->md->ipv6_addr) == 0)))
         node->ipv6_preferred = 1;
+      /* forgive any annotations that made us avoid using this
+       * relay as an exit "for a while"; see the callers of
+       * policies_set_node_exitpolicy_to_reject_all(). */
+      node->rejects_all = 0;
     }
 
   } SMARTLIST_FOREACH_END(rs);
@@ -850,6 +857,9 @@ nodelist_remove_routerinfo(routerinfo_t *ri)
   node_t *node = node_get_mutable_by_id(ri->cache_info.identity_digest);
   if (node && node->ri == ri) {
     node->ri = NULL;
+    /* The next descriptor may have other ORPorts, and we won't be able to
+     * compare. (last_reachable{,6} are kept: they also decide Running.) */
+    node->reached_ipv4_orport = node->reached_ipv6_orport = 0;
     if (! node_is_usable(node)) {
       nodelist_drop_node(node, 1);
       node_free(node);
@@ -1230,7 +1240,7 @@ node_ed25519_id_matches(const node_t *node, const ed25519_public_key_t *id)
 /** Dummy object that should be unreturnable.  Used to ensure that
  * node_get_protover_summary_flags() always returns non-NULL. */
 static const protover_summary_flags_t zero_protover_flags = {
-  0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0
+  0,0,0,0,0,0,0,0,0,0,0,0,0,0,0
 };
 
 /** Return the protover_summary_flags for a given node. */
@@ -1252,9 +1262,7 @@ node_get_protover_summary_flags(const node_t *node)
 }
 
 /** Return true iff <b>node</b> supports authenticating itself
- * by ed25519 ID during the link handshake.  If <b>compatible_with_us</b>,
- * it needs to be using a link authentication method that we understand.
- * If not, any plausible link authentication method will do. */
+ * by ed25519 ID during the link handshake. */
 MOCK_IMPL(bool,
 node_supports_ed25519_link_authentication,(const node_t *node,
                                            bool compatible_with_us))
@@ -1264,10 +1272,13 @@ node_supports_ed25519_link_authentication,(const node_t *node,
 
   const protover_summary_flags_t *pv = node_get_protover_summary_flags(node);
 
-  if (compatible_with_us)
+  if (compatible_with_us) {
     return pv->supports_ed25519_link_handshake_compat;
-  else
-    return pv->supports_ed25519_link_handshake_any;
+  } else {
+    // LinkAuth=3 is currently (2026) required; we can send the
+    // Ed25519 ID to the relay unconditionally when extending.
+    return true;
+  }
 }
 
 /** Return true iff <b>node</b> supports the hidden service directory version

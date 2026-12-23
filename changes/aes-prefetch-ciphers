@@ -1,0 +1,5 @@
+  o Major bugfixes (cryptography):
+    - Fetch the OpenSSL AES ciphers before starting worker threads.
+      Previously, if two threads used AES for the first time together, one
+      could get a cipher object that left its data unencrypted. Bugfix on
+      0.4.9.3-alpha.

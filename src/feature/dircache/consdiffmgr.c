@@ -1615,6 +1615,13 @@ consensus_diff_worker_job_free_(consensus_diff_worker_job_t *job)
   tor_free(job);
 }
 
+/** As consensus_diff_worker_job_free_(), but takes a void pointer. */
+static void
+consensus_diff_worker_job_free_void(void *job)
+{
+  consensus_diff_worker_job_free_(job);
+}
+
 /**
  * Worker function: This function runs in the main thread, and receives
  * a consensus_diff_worker_job_t that the worker thread has already
@@ -1728,6 +1735,7 @@ consensus_diff_queue_diff_work(consensus_cache_entry_t *diff_from,
   work = cpuworker_queue_work(WQ_PRI_LOW,
                               consensus_diff_worker_threadfn,
                               consensus_diff_worker_replyfn,
+                              consensus_diff_worker_job_free_void,
                               job);
   if (!work)
     goto err;
@@ -1770,6 +1778,14 @@ consensus_compress_worker_job_free_(consensus_compress_worker_job_t *job)
   }
   tor_free(job);
 }
+
+/** As consensus_compress_worker_job_free_(), but takes a void pointer. */
+static void
+consensus_compress_worker_job_free_void(void *job)
+{
+  consensus_compress_worker_job_free_(job);
+}
+
 /**
  * Worker function. This function runs inside a worker thread and receives
  * a consensus_compress_worker_job_t as its input.
@@ -1897,6 +1913,7 @@ consensus_queue_compression_work(const char *consensus,
     work = cpuworker_queue_work(WQ_PRI_LOW,
                                 consensus_compress_worker_threadfn,
                                 consensus_compress_worker_replyfn,
+                                consensus_compress_worker_job_free_void,
                                 job);
     if (!work) {
       consensus_compress_worker_job_free(job);
