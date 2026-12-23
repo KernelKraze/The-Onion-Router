@@ -1,0 +1,4 @@
+  o Minor bugfixes (logging):
+    - Terminate the argument list when string_is_utf8() reports a NULL
+      string. Previously the logging function read past its arguments.
+      Bugfix on 0.4.3.1-alpha.
