@@ -123,9 +123,11 @@ static struct workqueue_entry_t *
 mock_cpuworker_queue_work(workqueue_priority_t prio,
                           enum workqueue_reply_t (*fn)(void *, void *),
                           void (*reply_fn)(void *),
+                          void (*free_fn)(void *),
                           void *arg)
 {
   (void) prio;
+  (void) free_fn;
 
   if (! fake_cpuworker_queue)
     fake_cpuworker_queue = smartlist_new();
@@ -897,6 +899,47 @@ test_consdiffmgr_validate(void *arg)
   smartlist_free(vals);
 }
 
+/** Free the cpuworkers while a diff job and a compression job are pending, and
+ * check that the diff job released the consensus that it was reading. */
+static void
+test_consdiffmgr_free_pending(void *arg)
+{
+  (void)arg;
+#define N 3
+  char *body[N];
+  networkstatus_t *ns[N];
+  const time_t start = approx_time() - 120;
+
+  for (int i = 0; i < N; ++i) {
+    body[i] = fake_ns_body_new(FLAV_MICRODESC, start + i * 15);
+    ns[i] = fake_ns_new(FLAV_MICRODESC, start + i * 15);
+  }
+
+  tt_int_op(0, OP_EQ, cpuworker_init());
+
+  tt_int_op(0, OP_EQ, consdiffmgr_add_consensus(body[0], ns[0]));
+  tt_int_op(0, OP_EQ, consdiffmgr_add_consensus(body[1], ns[1]));
+  consdiffmgr_rescan();
+  consensus_cache_entry_t *diff_from =
+    cdm_cache_lookup_consensus(FLAV_MICRODESC, start);
+  tt_assert(diff_from);
+  tt_assert(consensus_cache_entry_is_mapped(diff_from));
+
+  consdiffmgr_enable_background_compression();
+  tt_int_op(0, OP_EQ, consdiffmgr_add_consensus(body[2], ns[2]));
+
+  cpuworker_free_all();
+  tt_assert(! consensus_cache_entry_is_mapped(diff_from));
+
+ done:
+  cpuworker_free_all();
+  for (int i = 0; i < N; ++i) {
+    tor_free(body[i]);
+    networkstatus_vote_free(ns[i]);
+  }
+#undef N
+}
+
 #define TEST(name)                                      \
   { #name, test_consdiffmgr_ ## name , TT_FORK, &setup_diffmgr, NULL }
 
@@ -915,6 +958,7 @@ struct testcase_t consdiffmgr_tests[] = {
   TEST(cleanup_no_valid_after),
   TEST(cleanup_old_diffs),
   TEST(validate),
+  TEST(free_pending),
 
   // XXXX Test: non-cacheing cases of replyfn().
 

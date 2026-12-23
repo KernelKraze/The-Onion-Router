@@ -205,14 +205,16 @@ add_work(threadpool_t *tp)
     ++rsa_sent;
     return threadpool_queue_work_priority(tp,
                                           WQ_PRI_MED,
-                                          workqueue_do_rsa, handle_reply, w);
+                                          workqueue_do_rsa, handle_reply,
+                                          tor_free_, w);
   } else {
     ecdh_work_t *w = tor_malloc_zero(sizeof(*w));
     w->serial = n_sent++;
     /* Not strictly right, but this is just for benchmarks. */
     crypto_rand((char*)w->u.pk.public_key, 32);
     ++ecdh_sent;
-    return threadpool_queue_work(tp, workqueue_do_ecdh, handle_reply, w);
+    return threadpool_queue_work(tp, workqueue_do_ecdh, handle_reply,
+                                 tor_free_, w);
   }
 }
 
@@ -308,7 +310,7 @@ replysock_readable_cb(threadpool_t *tp)
                              workqueue_do_shutdown, NULL, NULL);
     // Anything we add after starting the shutdown must not be executed.
     threadpool_queue_work(tp, workqueue_shutdown_error,
-                          handle_reply_shutdown, NULL);
+                          handle_reply_shutdown, NULL, NULL);
     {
       struct timeval limit = { 2, 0 };
       tor_libevent_exit_loop_after_delay(tor_libevent_get_base(), &limit);

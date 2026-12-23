@@ -44,7 +44,9 @@
 #include "app/config/config.h"
 #include "core/or/connection_edge.h"
 #include "core/or/extendinfo.h"
+#include "test/fakechans.h"
 #include "test/test.h"
+#include "core/mainloop/cpuworker.h"
 #include "core/mainloop/mainloop.h"
 #include "lib/memarea/memarea.h"
 #include "core/or/onion.h"
@@ -568,6 +570,43 @@ test_circuit_timeout(void *arg)
   testing_disable_deterministic_rng();
 }
 
+/** Free the cpuworkers while handshakes are pending, for a circuit that still
+ * exists and for a circuit that was freed first. */
+static void
+test_cpuworker_free_pending(void *arg)
+{
+  uint8_t onionskin[CREATE_FAST_LEN] = {0};
+  channel_t *chan = new_fake_channel();
+  or_circuit_t *circ = or_circuit_new(0, NULL);
+  or_circuit_t *dead_circ = or_circuit_new(0, NULL);
+  or_circuit_t *circs[] = { circ, dead_circ };
+  (void)arg;
+
+  tt_int_op(0, OP_EQ, cpuworker_init());
+
+  for (size_t i = 0; i < ARRAY_LENGTH(circs); ++i) {
+    create_cell_t *cell = tor_malloc_zero(sizeof(create_cell_t));
+    create_cell_init(cell, CELL_CREATE_FAST, ONION_HANDSHAKE_TYPE_FAST,
+                     CREATE_FAST_LEN, onionskin);
+    circs[i]->p_chan = chan;
+    tt_int_op(0, OP_EQ, assign_onionskin_to_cpuworker(circs[i], cell));
+    circs[i]->p_chan = NULL;
+    tt_ptr_op(circs[i]->workqueue_entry, OP_NE, NULL);
+  }
+
+  circuit_free_(TO_CIRCUIT(dead_circ));
+  dead_circ = NULL;
+
+  cpuworker_free_all();
+  tt_ptr_op(circ->workqueue_entry, OP_EQ, NULL);
+
+ done:
+  circuit_free_(TO_CIRCUIT(circ));
+  if (dead_circ)
+    circuit_free_(TO_CIRCUIT(dead_circ));
+  free_fake_channel(chan);
+}
+
 #define ENT(name)                                                       \
   { #name, test_ ## name , 0, NULL, NULL }
 #define FORK(name)                                                      \
@@ -578,6 +617,7 @@ static struct testcase_t test_array[] = {
   ENT(onion_queue_order),
   { "ntor_handshake", test_ntor_handshake, 0, NULL, NULL },
   { "fast_handshake", test_fast_handshake, 0, NULL, NULL },
+  FORK(cpuworker_free_pending),
   FORK(circuit_timeout),
   FORK(circuit_timeout_xm_alpha),
 

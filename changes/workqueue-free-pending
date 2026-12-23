@@ -1,0 +1,4 @@
+  o Minor bugfixes (worker threads):
+    - Free queued work and unhandled replies when the thread pool is freed.
+      Previously they leaked, including the key material in circuit
+      handshakes. Bugfix on 0.4.8.13.

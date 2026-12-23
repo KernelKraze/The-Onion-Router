@@ -130,6 +130,8 @@ struct workqueue_entry_t {
   workqueue_reply_t (*fn)(void *state, void *arg);
   /** Function to run while processing the reply queue. */
   void (*reply_fn)(void *arg);
+  /** Function to free <b>arg</b> if the pool is freed before reply_fn runs. */
+  void (*free_fn)(void *arg);
   /** Argument for the above functions. */
   void *arg;
 };
@@ -175,11 +177,13 @@ static void replyqueue_free_(replyqueue_t *queue);
 static workqueue_entry_t *
 workqueue_entry_new(workqueue_reply_t (*fn)(void*, void*),
                     void (*reply_fn)(void*),
+                    void (*free_fn)(void*),
                     void *arg)
 {
   workqueue_entry_t *ent = tor_malloc_zero(sizeof(workqueue_entry_t));
   ent->fn = fn;
   ent->reply_fn = reply_fn;
+  ent->free_fn = free_fn;
   ent->arg = arg;
   ent->priority = WQ_PRI_HIGH;
   return ent;
@@ -199,6 +203,18 @@ workqueue_entry_free_(workqueue_entry_t *ent)
     return;
   memset(ent, 0xf0, sizeof(*ent));
   tor_free(ent);
+}
+
+/**
+ * Release <b>ent</b> and its argument, without running its reply function.
+ * Call only when <b>ent</b> is not on any queue.
+ */
+static void
+workqueue_entry_discard(workqueue_entry_t *ent)
+{
+  if (ent->free_fn)
+    ent->free_fn(ent->arg);
+  workqueue_entry_free(ent);
 }
 
 /**
@@ -458,6 +474,10 @@ workerthread_free_(workerthread_t *thread)
  * receive as its argument the same <b>arg</b> object.  It's the reply
  * function's responsibility to free the work object.
  *
+ * If the pool is freed before <b>reply_fn</b> runs, <b>free_fn</b> is run on
+ * <b>arg</b> in the main thread instead, whether or not <b>fn</b> has run. It
+ * must not use the pool. It may be NULL if <b>arg</b> needs no cleanup.
+ *
  * On success, return a workqueue_entry_t object that can be passed to
  * workqueue_entry_cancel(). On failure, return NULL.  (Failure is not
  * currently possible, but callers should check anyway.)
@@ -474,12 +494,13 @@ threadpool_queue_work_priority(threadpool_t *pool,
                                workqueue_priority_t prio,
                                workqueue_reply_t (*fn)(void *, void *),
                                void (*reply_fn)(void *),
+                               void (*free_fn)(void *),
                                void *arg)
 {
   tor_assert(((int)prio) >= WORKQUEUE_PRIORITY_FIRST &&
              ((int)prio) <= WORKQUEUE_PRIORITY_LAST);
 
-  workqueue_entry_t *ent = workqueue_entry_new(fn, reply_fn, arg);
+  workqueue_entry_t *ent = workqueue_entry_new(fn, reply_fn, free_fn, arg);
   ent->on_pool = pool;
   ent->pending = 1;
   ent->priority = prio;
@@ -500,9 +521,11 @@ workqueue_entry_t *
 threadpool_queue_work(threadpool_t *pool,
                       workqueue_reply_t (*fn)(void *, void *),
                       void (*reply_fn)(void *),
+                      void (*free_fn)(void *),
                       void *arg)
 {
-  return threadpool_queue_work_priority(pool, WQ_PRI_HIGH, fn, reply_fn, arg);
+  return threadpool_queue_work_priority(pool, WQ_PRI_HIGH,
+                                        fn, reply_fn, free_fn, arg);
 }
 
 /**
@@ -767,6 +790,14 @@ threadpool_free_(threadpool_t *pool)
     tor_free(pool->update_args);
   }
 
+  for (int i = WORKQUEUE_PRIORITY_FIRST; i <= WORKQUEUE_PRIORITY_LAST; ++i) {
+    workqueue_entry_t *work;
+    while ((work = TOR_TAILQ_FIRST(&pool->work[i]))) {
+      TOR_TAILQ_REMOVE(&pool->work[i], work, next_work);
+      workqueue_entry_discard(work);
+    }
+  }
+
   if (pool->reply_event) {
     if (tor_event_del(pool->reply_event) == -1)
       log_warn(LD_GENERAL, "libevent error: deleting reply event failed.");
@@ -834,7 +865,7 @@ replyqueue_free_(replyqueue_t *queue)
   while (!TOR_TAILQ_EMPTY(&queue->answers)) {
     work = TOR_TAILQ_FIRST(&queue->answers);
     TOR_TAILQ_REMOVE(&queue->answers, work, next_work);
-    workqueue_entry_free(work);
+    workqueue_entry_discard(work);
   }
 
   tor_free(queue);

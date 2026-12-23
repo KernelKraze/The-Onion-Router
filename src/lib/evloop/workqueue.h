@@ -39,12 +39,14 @@ workqueue_entry_t *threadpool_queue_work_priority(threadpool_t *pool,
                                     workqueue_reply_t (*fn)(void *,
                                                             void *),
                                     void (*reply_fn)(void *),
+                                    void (*free_fn)(void *),
                                     void *arg);
 
 workqueue_entry_t *threadpool_queue_work(threadpool_t *pool,
                                          workqueue_reply_t (*fn)(void *,
                                                                  void *),
                                          void (*reply_fn)(void *),
+                                         void (*free_fn)(void *),
                                          void *arg);
 
 int threadpool_queue_update(threadpool_t *pool,

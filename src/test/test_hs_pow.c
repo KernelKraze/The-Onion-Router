@@ -18,6 +18,7 @@
 #include "test/test.h"
 
 #include "app/config/config.h"
+#include "core/mainloop/cpuworker.h"
 #include "core/or/circuitbuild.h"
 #include "core/or/circuitlist.h"
 #include "core/or/relay.h"
@@ -500,8 +501,26 @@ test_hs_pow_vectors(void *arg)
   hs_pow_remove_seed_from_cache(NULL);
 }
 
+/** Free the cpuworkers while a solver job is pending. A leak checker sees the
+ * job if nothing frees it. */
+static void
+test_hs_pow_free_pending(void *arg)
+{
+  (void)arg;
+  const uint8_t rend_cookie[HS_REND_COOKIE_LEN] = {0};
+  hs_pow_solver_inputs_t inputs = { .effort = 1 };
+  memset(&inputs.service_blinded_id, 0x11, sizeof(inputs.service_blinded_id));
+
+  tt_int_op(0, OP_EQ, cpuworker_init());
+  tt_int_op(0, OP_EQ, hs_pow_queue_work(1, rend_cookie, &inputs));
+
+ done:
+  cpuworker_free_all();
+}
+
 struct testcase_t hs_pow_tests[] = {
   { "unsolicited", test_hs_pow_unsolicited, TT_FORK, NULL, NULL },
   { "vectors", test_hs_pow_vectors, TT_FORK, NULL, NULL },
+  { "free_pending", test_hs_pow_free_pending, TT_FORK, NULL, NULL },
   END_OF_TESTCASES
 };

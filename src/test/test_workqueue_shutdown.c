@@ -30,6 +30,8 @@
 /* A race needs repetition to show, but the idle case sleeps in each round, so
  * the default is low enough for "make check". */
 #define N_ROUNDS_DEFAULT 10
+/* Work items to queue in each round. */
+#define N_ITEMS 200
 
 static int
 n_rounds(void)
@@ -75,10 +77,17 @@ work_fn(void *state, void *arg)
   (void)state; (void)arg;
   return WQ_RPL_REPLY;
 }
+static int n_args_freed = 0;
+static void
+free_work_arg(void *arg)
+{
+  tor_free(arg);
+  ++n_args_freed;
+}
 static void
 reply_fn(void *arg)
 {
-  (void)arg;
+  free_work_arg(arg);
 }
 
 /* update_fn() frees the argument of an update that ran; threadpool_free()
@@ -117,8 +126,10 @@ main(int argc, char **argv)
     if (!rq) { printf("iter %d: replyqueue_new failed\n", iter); return 2; }
     threadpool_t *tp = threadpool_new(8, rq, new_state, free_state, NULL);
     if (!tp) { printf("iter %d: threadpool_new failed\n", iter); return 2; }
-    for (int i = 0; i < 200; i++)
-      threadpool_queue_work(tp, work_fn, reply_fn, NULL);
+    n_args_freed = 0;
+    for (int i = 0; i < N_ITEMS; i++)
+      threadpool_queue_work(tp, work_fn, reply_fn, free_work_arg,
+                            tor_malloc_zero(8));
     /* The second update frees the arguments of the first that no worker has
      * taken yet. */
     for (int i = 0; update && i < 2; i++) {
@@ -131,6 +142,11 @@ main(int argc, char **argv)
     if (idle)
       tor_sleep_msec(200);
     threadpool_free(tp);
+    if (n_args_freed != N_ITEMS) {
+      printf("iter %d: freed %d of %d work arguments\n",
+             iter, n_args_freed, N_ITEMS);
+      return 1;
+    }
     printf("iter %d ok\n", iter);
     fflush(stdout);
   }
