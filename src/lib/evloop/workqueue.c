@@ -443,12 +443,10 @@ workerthread_new(int32_t lower_priority_chance,
   thr->lower_priority_chance = lower_priority_chance;
 
   if (spawn_func(worker_thread_main, thr) < 0) {
-    //LCOV_EXCL_START
     tor_assert_nonfatal_unreached();
     log_err(LD_GENERAL, "Can't launch worker thread.");
     workerthread_free(thr);
     return NULL;
-    //LCOV_EXCL_STOP
   }
 
   return thr;
@@ -634,7 +632,6 @@ threadpool_start_threads(threadpool_t *pool, int n)
                                            state, pool, pool->reply_queue);
 
     if (!thr) {
-      //LCOV_EXCL_START
       tor_assert_nonfatal_unreached();
       tor_mutex_acquire(&pool->control_lock);
       pool->n_workers_alive--;
@@ -642,7 +639,6 @@ threadpool_start_threads(threadpool_t *pool, int n)
       pool->free_thread_state_fn(state);
       status = -1;
       goto check_status;
-      //LCOV_EXCL_STOP
     }
     thr->index = pool->n_threads;
     pool->threads[pool->n_threads++] = thr;
@@ -747,11 +743,9 @@ threadpool_new(int n_threads,
   pool->reply_queue = replyqueue;
 
   if (threadpool_start_threads(pool, n_threads) < 0) {
-    //LCOV_EXCL_START
     tor_assert_nonfatal_unreached();
     threadpool_free(pool);
     return NULL;
-    //LCOV_EXCL_STOP
   }
 
   return pool;

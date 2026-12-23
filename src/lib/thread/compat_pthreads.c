@@ -68,8 +68,8 @@ static int threads_initialized = 0;
  * the caller's stack will still be around when the called function is
  * running.
  */
-int
-spawn_func(void (*func)(void *), void *data)
+MOCK_IMPL(int,
+spawn_func,(void (*func)(void *), void *data))
 {
   pthread_t thread;
   tor_pthread_data_t *d;
@@ -163,8 +163,8 @@ tor_cond_uninit(tor_cond_t *cond)
  * needs to have been allocated with tor_mutex_init_for_cond().
  *
  * Returns 0 on success, -1 on failure, 1 on timeout. */
-int
-tor_cond_wait(tor_cond_t *cond, tor_mutex_t *mutex, const struct timeval *tv)
+MOCK_IMPL(int,
+tor_cond_wait,(tor_cond_t *cond, tor_mutex_t *mutex, const struct timeval *tv))
 {
   int r;
   if (tv == NULL) {
