@@ -15,8 +15,8 @@ on:
   workflow_dispatch:
     inputs:
       base_ref:
-        description: Baseline ref to compare against
-        default: main
+        description: "Baseline ref (blank: where this branch left upstream main)"
+        default: ""
       network_scale:
         description: Fraction of the real Tor network to model
         default: "0.005"
@@ -41,7 +41,8 @@ on:
 env:
   # Pin shadow to a release tag. Bump deliberately, never track master.
   SHADOW_VERSION: v3.3.0
-  BASE_REF: ${{ github.event.inputs.base_ref || 'main' }}
+  # Blank means the point where this branch left upstream main.
+  BASE_REF: ${{ github.event.inputs.base_ref || '' }}
   # Memory is not the limit: the 0.005 run peaked at 1.88 GiB. Wall clock is.
   # One simulation takes a little over two hours at this scale, and
   # onion-service traffic rides six-hop circuits, so raising the scale and the
@@ -74,13 +75,27 @@ jobs:
       - name: Checkout patched tree
         uses: actions/checkout@v7
         with:
+          # The merge base with upstream main needs this branch's history.
+          fetch-depth: 0
           path: tor-patched
 
-      - name: Checkout baseline tree
-        uses: actions/checkout@v7
-        with:
-          ref: ${{ env.BASE_REF }}
-          path: tor-baseline
+      - name: Check out the baseline tree
+        run: |
+          # The baseline is where this branch left upstream main. Taking main
+          # from this repository would go wrong whenever it is stale: the
+          # changes upstream made since would be charged to our branch.
+          cd tor-patched
+          git fetch -q --no-tags https://gitlab.torproject.org/tpo/core/tor.git \
+            +main:refs/remotes/upstream/main
+          if [ -n "$BASE_REF" ]; then
+            git fetch -q --no-tags origin -- "$BASE_REF"
+            base=$(git rev-parse --verify 'FETCH_HEAD^{commit}')
+          else
+            base=$(git merge-base HEAD refs/remotes/upstream/main)
+          fi
+          git worktree add --detach ../tor-baseline "$base"
+          git log -1 --format='patched  %H %s' HEAD
+          git log -1 --format='baseline %H %s' "$base"
 
       - name: Generate simulation seed
         id: seed
@@ -157,8 +172,8 @@ jobs:
 
       - name: Refuse to compare a binary with itself
         run: |
-          # If BASE_REF resolves to the same tree, the run would report "no
-          # difference" for entirely the wrong reason.
+          # If the baseline resolves to the same tree, the run would report
+          # "no difference" for entirely the wrong reason.
           a=$(sha256sum tor-baseline/src/app/tor | cut -d' ' -f1)
           b=$(sha256sum tor-patched/src/app/tor  | cut -d' ' -f1)
           echo "baseline $a"
