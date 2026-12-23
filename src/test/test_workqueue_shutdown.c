@@ -23,6 +23,7 @@
 #include <unistd.h>
 #endif
 #include "lib/evloop/workqueue.h"
+#include "lib/crypt_ops/crypto_cipher.h"
 #include "lib/crypt_ops/crypto_init.h"
 #include "lib/log/log.h"
 #include "lib/malloc/malloc.h"
@@ -132,6 +133,18 @@ free_update_arg(void *arg)
   tor_free(arg);
 }
 
+/* The first worker to take an item creates its fast RNG, which uses AES. Let
+ * that happen, then use AES here. No lock orders the two, so ThreadSanitizer
+ * reports a race if the worker was the one to initialize the ciphers. */
+static void
+use_aes_after_worker(void)
+{
+  const char key[CIPHER256_KEY_LEN] = {0};
+  tor_sleep_msec(20);
+  crypto_cipher_t *cipher = crypto_cipher_new_with_bits(key, 256);
+  crypto_cipher_free(cipher);
+}
+
 static void
 unused_log_cb(int severity, log_domain_mask_t domain, const char *msg)
 {
@@ -164,9 +177,12 @@ main(int argc, char **argv)
     n_args_freed = 0;
     atomic_counter_exchange(&n_slow_items_run, 0);
     atomic_counter_exchange(&n_crypto_cleanups, 0);
-    for (int i = 0; i < N_ITEMS; i++)
+    for (int i = 0; i < N_ITEMS; i++) {
       threadpool_queue_work(tp, backlog ? slow_work_fn : work_fn, reply_fn,
                             free_work_arg, tor_malloc_zero(8));
+      if (iter == 1 && i == 0)
+        use_aes_after_worker();
+    }
     /* The second update frees the arguments of the first that no worker has
      * taken yet. */
     for (int i = 0; update && i < 2; i++) {
