@@ -1,0 +1,4 @@
+  o Minor bugfixes (worker threads):
+    - Free the cryptography library's data for a worker thread before the
+      thread reports its exit. Previously, this could happen while the main
+      thread was already cleaning up the library.

@@ -30,6 +30,7 @@
 #include "lib/evloop/compat_libevent.h"
 #include "lib/evloop/workqueue.h"
 
+#include "lib/crypt_ops/crypto_init.h"
 #include "lib/crypt_ops/crypto_rand.h"
 #include "lib/intmath/weakrng.h"
 #include "lib/log/ratelim.h"
@@ -375,6 +376,10 @@ worker_thread_main(void *thread_)
 
 exit:
   tor_mutex_release(&pool->lock);
+
+  /* This thread is detached. Once it reports its exit below, the main thread
+   * may clean up the crypto library at any time. */
+  crypto_thread_cleanup();
 
   /* The main thread may free the pool as soon as control_lock is released
    * below, so this must be the last use of it. */

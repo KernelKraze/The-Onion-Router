@@ -333,6 +333,9 @@ crypto_openssl_late_init(int useAccel, const char *accelName,
 void
 crypto_openssl_thread_cleanup(void)
 {
+#ifndef LIBRESSL_VERSION_NUMBER
+  OPENSSL_thread_stop();
+#endif
 }
 
 /** Clean up global resources held by openssl. */
