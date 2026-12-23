@@ -54,6 +54,11 @@ env:
   CONVERGE_TIME: ${{ github.event.inputs.converge_time || '600' }}
   HS_USER_SCALE: ${{ github.event.inputs.onion_service_user_scale || '1.0' }}
   HS_PERF_CLIENTS: ${{ github.event.inputs.torperf_num_onion_service || '100' }}
+  # The tools are pinned to commits so that a change upstream cannot alter
+  # what the two arms are measured with between one weekly run and the next.
+  TORNETTOOLS_COMMIT: e0b0b1297ba803977265d3abcac0907cf18d4363
+  TGEN_COMMIT: 816d68cd3d0ff7d0ec71e8bbbae24ecd6a636117
+  ONIONTRACE_COMMIT: 3696db43288c8a116e8a1cff42a9c698d1d4ab33
 
 permissions:
   contents: read
@@ -107,6 +112,12 @@ jobs:
       - name: Build shadow (cache miss only)
         if: steps.shadow-cache.outputs.cache-hit != 'true'
         run: |
+          fetch_pin() {
+            git init -q "$1"
+            git -C "$1" remote add origin "$2"
+            git -C "$1" fetch -q --depth 1 origin "$3"
+            git -C "$1" checkout -q FETCH_HEAD
+          }
           curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | \
             sh -s -- -y --default-toolchain stable
           source "$HOME/.cargo/env"
@@ -116,10 +127,11 @@ jobs:
           ./setup build --clean --prefix="$HOME/.local" -j"$(nproc)"
           ./setup install
           cd ..
-          git clone --depth 1 https://github.com/shadow/tgen.git
+          fetch_pin tgen https://github.com/shadow/tgen.git "$TGEN_COMMIT"
           cmake -S tgen -B tgen/build -DCMAKE_INSTALL_PREFIX="$HOME/.local"
           make -C tgen/build -j"$(nproc)" install
-          git clone --depth 1 https://github.com/shadow/oniontrace.git
+          fetch_pin oniontrace https://github.com/shadow/oniontrace.git \
+            "$ONIONTRACE_COMMIT"
           cmake -S oniontrace -B oniontrace/build -DCMAKE_INSTALL_PREFIX="$HOME/.local"
           make -C oniontrace/build -j"$(nproc)" install
 
@@ -158,13 +170,20 @@ jobs:
 
       - name: Install tornettools
         run: |
-          git clone --depth 1 https://github.com/shadow/tornettools.git
+          fetch_pin() {
+            git init -q "$1"
+            git -C "$1" remote add origin "$2"
+            git -C "$1" fetch -q --depth 1 origin "$3"
+            git -C "$1" checkout -q FETCH_HEAD
+          }
+          fetch_pin tornettools https://github.com/shadow/tornettools.git \
+            "$TORNETTOOLS_COMMIT"
           python3 -m venv toolsenv
           . toolsenv/bin/activate
           pip install -q 'numpy<2.0'
           pip install -q -r tornettools/requirements.txt
-          pip install -q 'tgentools @ git+https://github.com/shadow/tgen.git#subdirectory=tools'
-          pip install -q 'oniontracetools @ git+https://github.com/shadow/oniontrace.git#subdirectory=tools'
+          pip install -q "tgentools @ git+https://github.com/shadow/tgen.git@$TGEN_COMMIT#subdirectory=tools"
+          pip install -q "oniontracetools @ git+https://github.com/shadow/oniontrace.git@$ONIONTRACE_COMMIT#subdirectory=tools"
           pip install -q ./tornettools
 
       - name: Restore staged network data cache
@@ -366,13 +385,20 @@ jobs:
 
       - name: Install tornettools
         run: |
-          git clone --depth 1 https://github.com/shadow/tornettools.git
+          fetch_pin() {
+            git init -q "$1"
+            git -C "$1" remote add origin "$2"
+            git -C "$1" fetch -q --depth 1 origin "$3"
+            git -C "$1" checkout -q FETCH_HEAD
+          }
+          fetch_pin tornettools https://github.com/shadow/tornettools.git \
+            "$TORNETTOOLS_COMMIT"
           python3 -m venv toolsenv
           . toolsenv/bin/activate
           pip install -q 'numpy<2.0'
           pip install -q -r tornettools/requirements.txt
-          pip install -q 'tgentools @ git+https://github.com/shadow/tgen.git#subdirectory=tools'
-          pip install -q 'oniontracetools @ git+https://github.com/shadow/oniontrace.git#subdirectory=tools'
+          pip install -q "tgentools @ git+https://github.com/shadow/tgen.git@$TGEN_COMMIT#subdirectory=tools"
+          pip install -q "oniontracetools @ git+https://github.com/shadow/oniontrace.git@$ONIONTRACE_COMMIT#subdirectory=tools"
           pip install -q ./tornettools
 
       - name: Parse this arm
@@ -492,7 +518,10 @@ jobs:
 
       - name: Install tornettools
         run: |
-          git clone --depth 1 https://github.com/shadow/tornettools.git
+          git init -q tornettools
+          git -C tornettools remote add origin https://github.com/shadow/tornettools.git
+          git -C tornettools fetch -q --depth 1 origin "$TORNETTOOLS_COMMIT"
+          git -C tornettools checkout -q FETCH_HEAD
           python3 -m venv toolsenv
           . toolsenv/bin/activate
           pip install -q 'numpy<2.0'
