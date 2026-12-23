@@ -1,4 +1,4 @@
   o Testing:
-    - Test freeing a worker thread pool while its workers are busy, idle,
-      have an update pending, or have a backlog of work, and when the pool
-      fails to start its threads.
+    - Test freeing a worker thread pool while its workers are starting,
+      busy, idle, have an update pending, or have a backlog of work, and
+      when the pool fails to start its threads.
