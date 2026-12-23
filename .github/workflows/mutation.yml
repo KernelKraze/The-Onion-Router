@@ -1,0 +1,102 @@
+name: Mutation check
+
+# Puts each fix back to its broken form and runs the test that should notice.
+# A test that still passes means the fix could be reverted unnoticed.
+
+on:
+  workflow_dispatch:
+  schedule:
+    # The compiler and runner image change under unchanged code.
+    - cron: '37 5 * * 3'
+  push:
+    branches: ['ci/pipelines']
+    paths:
+      - 'src/**'
+      - 'scripts/ci/mutation_check.py'
+      - 'scripts/ci/ubsan_gate.sh'
+      - '.github/workflows/mutation.yml'
+
+concurrency:
+  group: mutation-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  mutation:
+    name: ${{ matrix.kind }} (${{ matrix.arch }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - kind: plain
+            arch: x86_64
+            runner: ubuntu-24.04
+            packages: ''
+          - kind: asan
+            arch: x86_64
+            runner: ubuntu-24.04
+            packages: clang
+          - kind: asan
+            arch: arm64
+            runner: ubuntu-24.04-arm
+            packages: clang
+          - kind: tsan
+            arch: x86_64
+            runner: ubuntu-24.04
+            packages: clang
+          - kind: valgrind
+            arch: x86_64
+            runner: ubuntu-24.04
+            packages: valgrind
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install dependencies
+        env:
+          EXTRA_PACKAGES: ${{ matrix.packages }}
+        run: |
+          sudo apt-get update -q
+          # EXTRA_PACKAGES is a word list, so it must not be quoted.
+          # shellcheck disable=SC2086
+          sudo apt-get install -y -q build-essential automake autoconf \
+            libtool pkg-config libevent-dev libssl-dev zlib1g-dev \
+            liblzma-dev libzstd-dev python3 $EXTRA_PACKAGES
+
+      - name: Configure
+        env:
+          KIND: ${{ matrix.kind }}
+        run: |
+          ./autogen.sh
+          case "$KIND" in
+            plain)
+              ./configure --disable-asciidoc --enable-fatal-warnings
+              ;;
+            asan)
+              CC=clang ./configure --enable-fragile-hardening --disable-asciidoc
+              ;;
+            tsan)
+              CC=clang \
+              CFLAGS="-fsanitize=thread -O1 -g -fno-omit-frame-pointer" \
+              LDFLAGS="-fsanitize=thread" \
+              ./configure --disable-asciidoc --disable-gcc-hardening
+              ;;
+            valgrind)
+              # No sanitizer: it cannot be combined with valgrind. -g so the
+              # report names the line that opened the descriptor.
+              ./configure --disable-asciidoc CFLAGS="-O1 -g"
+              ;;
+          esac
+
+      # git_revision.c includes micro-revision.i, but nothing orders the two
+      # when a single target is asked for, which is all the script builds.
+      - name: Generate micro-revision.i
+        run: make micro-revision.i
+
+      - name: Mutation check
+        env:
+          KIND: ${{ matrix.kind }}
+        run: scripts/ci/mutation_check.py "$KIND"
