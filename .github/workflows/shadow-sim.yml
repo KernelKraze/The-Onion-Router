@@ -99,12 +99,20 @@ jobs:
 
       - name: Generate simulation seed
         id: seed
+        env:
+          SEED_INPUT: ${{ github.event.inputs.seed }}
         run: |
-          if [ -n "${{ github.event.inputs.seed }}" ]; then
-            SEED="${{ github.event.inputs.seed }}"
+          if [ -n "$SEED_INPUT" ]; then
+            SEED="$SEED_INPUT"
           else
             SEED=$(od -An -N4 -tu4 /dev/urandom | tr -d ' ')
           fi
+          case "$SEED" in
+            ''|*[!0-9]*)
+              echo "::error::seed must be a non-negative integer"
+              exit 1
+              ;;
+          esac
           echo "SEED=$SEED" >> "$GITHUB_ENV"
           echo "seed=$SEED" >> "$GITHUB_OUTPUT"
 
@@ -302,6 +310,22 @@ jobs:
     needs: setup
     runs-on: ubuntu-24.04
     timeout-minutes: 350
+    env:
+      NET: ${{ matrix.net }}
+      ARM: ${{ matrix.arm }}
+      # One definition for the digest and for tor-bugs.txt, so a message
+      # normalizes the same way in both. Addresses and digests are folded away
+      # so that 400 hosts reporting the same thing read as one line. The
+      # "(on Tor <version> git-<revision>)" tail of a Bug: line and the stack
+      # addresses differ between two builds of the same code, and would
+      # otherwise make every such message look new in the patched arm.
+      TOR_MSG_SED: |
+        s/^[A-Za-z]{3} [0-9]{2} [0-9:.]+ //
+        s/\(on Tor [^)]*\)/(on Tor <VER>)/
+        s/0x[0-9A-Fa-f]+/<HEX>/g
+        s/[0-9A-F]{40}/<FP>/g
+        s/[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+/<IP>/g
+        s/[0-9]+/<N>/g
     strategy:
       # One arm failing should not cancel the other: a half result still tells
       # us whether that arm crashed.
@@ -345,7 +369,7 @@ jobs:
         run: |
           # tornettools baked ~/.local/bin/tor into shadow.config.yaml, so the
           # arm is chosen purely by which binary sits at that path.
-          if [ "${{ matrix.arm }}" = "baseline" ]; then
+          if [ "$ARM" = "baseline" ]; then
             src=tor-baseline/src/app/tor
           else
             src=tor-patched/src/app/tor
@@ -355,10 +379,10 @@ jobs:
           "$HOME/.local/bin/tor" --version
           # tornettools labels a dataset by its directory name, so the name has
           # to be what the analyze job expects.
-          if [ "${{ matrix.net }}" != "tornet" ]; then
-            mv tornet "${{ matrix.net }}"
+          if [ "$NET" != "tornet" ]; then
+            mv tornet "$NET"
           fi
-          python3 - "${{ matrix.net }}" <<'EOF'
+          python3 - "$NET" <<'EOF'
           import os, sys, yaml
           p = f"{sys.argv[1]}/shadow.config.yaml"
           with open(p) as f:
@@ -379,25 +403,6 @@ jobs:
                 "stop_time", cfg["general"]["stop_time"])
           EOF
 
-      - name: Run the simulation
-        run: |
-          cd "${{ matrix.net }}"
-          /usr/bin/time -v shadow shadow.config.yaml > shadow.stdout 2> shadow.time
-          tail -5 shadow.time
-
-      - name: Check for tor errors
-        run: |
-          net="${{ matrix.net }}"
-          errs=$(grep -rl --include='*.log' '\[err\]' "$net/shadow.data/hosts" | head -5 || true)
-          bugs=$(grep -rh --include='*.log' 'Bug:' "$net/shadow.data/hosts" | sort -u | head -10 || true)
-          if [ -n "$errs" ] || [ -n "$bugs" ]; then
-            echo "$net: tor errors detected"
-            echo "$errs"
-            echo "$bugs"
-            exit 1
-          fi
-          echo "$net: no tor errors"
-
       - name: Install tornettools
         run: |
           fetch_pin() {
@@ -416,16 +421,50 @@ jobs:
           pip install -q "oniontracetools @ git+https://github.com/shadow/oniontrace.git@$ONIONTRACE_COMMIT#subdirectory=tools"
           pip install -q ./tornettools
 
+      - name: Run the simulation
+        run: |
+          . toolsenv/bin/activate
+          # "tornettools simulate" writes $NET/shadow.log and $NET/free.log,
+          # which "tornettools parse" reads for resource_usage.json, and
+          # returns the exit code of shadow. -a replaces its default shadow
+          # arguments, including --seed=666, so general.seed from the config
+          # applies.
+          rc=0
+          tornettools simulate -a "--parallelism=$(nproc) --template-directory=shadow.data.template --progress=true" "$NET" || rc=$?
+          tail -5 "$NET/shadow.log"
+          exit $rc
+
+      - name: Check for tor errors
+        if: ${{ !cancelled() }}
+        run: |
+          hosts="$NET/shadow.data/hosts"
+          # tor logs to stdout and shadow names the output of a process
+          # <program>.<pid>.stdout; there are no *.log files in a host
+          # directory. An empty match here means the search is looking in the
+          # wrong place, which must not pass as "no errors".
+          if [ -z "$(find "$hosts" -name 'tor.*.stdout' -print -quit 2>/dev/null)" ]; then
+            echo "::error::$NET: no tor.*.stdout under $hosts; nothing was checked"
+            exit 1
+          fi
+          # The verdict is in the analyze job, which has both arms: a message
+          # the baseline also prints is not a regression.
+          find "$hosts" \( -name 'tor.*.stdout' -o -name 'tor.*.stderr' \) -print0 |
+            xargs -0 -r grep -h -E '\[err\]|Bug:' |
+            sed -E "$TOR_MSG_SED" | sort -u > "$NET/tor-bugs.txt"
+          echo "$NET: $(wc -l < "$NET/tor-bugs.txt") distinct [err] and Bug: messages"
+          head -20 "$NET/tor-bugs.txt"
+
       - name: Parse this arm
+        if: ${{ !cancelled() }}
         run: |
           . toolsenv/bin/activate
           # Every extractor except client goodput drops samples earlier than
           # --converge-time, and tornettools defaults it to 1200. A simulation
           # shorter than that filters out all of its own data.
-          tornettools parse "${{ matrix.net }}" --converge-time "$CONVERGE_TIME"
+          tornettools parse "$NET" --converge-time "$CONVERGE_TIME"
           # Report how much survived, so an empty result is visible here rather
           # than only on opening the artifact.
-          python3 - "${{ matrix.net }}" <<'EOF'
+          python3 - "$NET" <<'EOF'
           import glob, json, os, sys
           net = sys.argv[1]
           for path in sorted(glob.glob(f"{net}/tornet.plot.data/*.json")):
@@ -450,52 +489,65 @@ jobs:
       - name: Collect this arm's results
         if: always()
         run: |
-          net="${{ matrix.net }}"
-          mkdir -p "out/$net"
-          cp -r "$net/tornet.plot.data" "out/$net/" 2>/dev/null || true
-          cp "$net/shadow.time" "out/$net/" 2>/dev/null || true
+          mkdir -p "out/$NET"
+          cp -r "$NET/tornet.plot.data" "out/$NET/" 2>/dev/null || true
+          cp "$NET/tor-bugs.txt" "out/$NET/" 2>/dev/null || true
           # tgentools and oniontracetools each write their own log, named with
           # an %H:%M:%S timestamp, and upload-artifact rejects colons, so
           # rename on the way out rather than lose the whole artifact.
-          for log in "$net"/*tools.parse.*.log; do
+          for log in "$NET"/*tools.parse.*.log; do
             [ -e "$log" ] || continue
-            cp "$log" "out/$net/$(basename "$log" | tr ':' '-')"
+            cp "$log" "out/$NET/$(basename "$log" | tr ':' '-')"
           done
-          grep -rh 'error\|panic' "$net/shadow.data/shadow.log" 2>/dev/null | \
-            head -50 > "out/$net/shadow-errors.txt" || true
+          # shadow writes its levels in capitals, and "tornettools simulate"
+          # puts its log in the network directory, not in shadow.data.
+          grep -h -E '\[ERROR\]|panic' "$NET/shadow.log" 2>/dev/null | \
+            head -50 > "out/$NET/shadow-errors.txt" || true
 
-          # Until now every host log was grepped once and then thrown away with
+          # Every host log used to be grepped once and then thrown away with
           # the runner, so a run that went wrong left nothing to look at. The
           # generated network logs tor at notice level, which is a few kilobytes
           # per host over thirty simulated minutes, so a digest and a sample fit
           # comfortably in an artifact while shadow.data itself does not.
-          mkdir -p "out/$net/logs"
+          mkdir -p "out/$NET/logs"
 
           # Every warning and error any tor emitted, collapsed to one line per
-          # distinct message with a count. Addresses and digests are folded away
-          # so that 400 hosts reporting the same thing read as one line.
-          find "$net/shadow.data/hosts" -name '*.log' -print0 2>/dev/null |
-            xargs -0 grep -h -E '\[(warn|err)\]' 2>/dev/null |
-            sed -E 's/^[A-Za-z]{3} [0-9]{2} [0-9:.]+ //; s/[0-9A-F]{40}/<FP>/g;
-                    s/[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+/<IP>/g; s/[0-9]+/<N>/g' |
-            sort | uniq -c | sort -rn > "out/$net/logs/warnings-digest.txt" || true
-          echo "distinct warn/err messages: $(wc -l < "out/$net/logs/warnings-digest.txt")"
+          # distinct message with a count.
+          find "$NET/shadow.data/hosts" -name 'tor.*.stdout' -print0 2>/dev/null |
+            xargs -0 -r grep -h -E '\[(warn|err)\]' 2>/dev/null |
+            sed -E "$TOR_MSG_SED" |
+            sort | uniq -c | sort -rn > "out/$NET/logs/warnings-digest.txt" || true
+          echo "distinct warn/err messages: $(wc -l < "out/$NET/logs/warnings-digest.txt")"
 
           # One full log from each kind of host, so there is something to read
           # in context when the digest raises a question.
           for pat in '4uthority1' 'relay1exit' 'relay1guard' \
                      'perfclient1exit' 'perfclient1onionservice' \
                      'markovclient1exit'; do
-            d=$(find "$net/shadow.data/hosts" -maxdepth 1 -name "$pat" -type d | head -1)
+            d=$(find "$NET/shadow.data/hosts" -maxdepth 1 -name "$pat" -type d | head -1)
             [ -n "$d" ] || continue
-            for f in "$d"/*.log; do
+            for f in "$d"/tor.*.stdout "$d"/tgen.*.stdout; do
               [ -e "$f" ] || continue
               # Bound each one: a host that went wrong can log without limit.
-              head -c 2000000 "$f" > "out/$net/logs/$pat.$(basename "$f")"
+              head -c 2000000 "$f" > "out/$NET/logs/$pat.$(basename "$f")"
             done
           done
 
-          du -sh "out/$net/logs"
+          # A relay that was restarted has two tor processes, hence two tor
+          # stdout files. Keep the output of both, which shows the shutdown and
+          # the second start.
+          for d in "$NET"/shadow.data/hosts/*/; do
+            n=$(find "$d" -maxdepth 1 -name 'tor.*.stdout' 2>/dev/null | wc -l)
+            [ "$n" -ge 2 ] || continue
+            host=$(basename "$d")
+            mkdir -p "out/$NET/logs/restarted"
+            for f in "$d"tor.*.stdout "$d"tor.*.stderr; do
+              [ -e "$f" ] || continue
+              head -c 2000000 "$f" > "out/$NET/logs/restarted/$host.$(basename "$f")"
+            done
+          done
+
+          du -sh "out/$NET/logs"
           find out -type f | sort
 
       - name: Upload this arm's results
@@ -510,6 +562,9 @@ jobs:
   analyze:
     name: Plot the comparison
     needs: [setup, simulate]
+    # A failed arm still leaves a result worth comparing, so only a failed
+    # setup, which leaves nothing to look at, skips this job.
+    if: ${{ !cancelled() && needs.setup.result == 'success' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -518,6 +573,11 @@ jobs:
           sudo apt-get update -q
           sudo apt-get install -y -q python3-venv python3-matplotlib \
             python3-scipy python3-numpy git
+
+      - name: Checkout this repository for the comparison script
+        uses: actions/checkout@v7
+        with:
+          path: src
 
       - name: Fetch both arms
         uses: actions/download-artifact@v8
@@ -561,15 +621,29 @@ jobs:
             tornettools plot tornet tornet-patched --prefix pdfs
           fi
 
+      - name: Compare the two arms
+        # The plots may fail on a thin result and must not hide the numbers.
+        if: ${{ !cancelled() }}
+        run: |
+          # The exit status of the script is the status of this step: 1 means
+          # the patched arm printed a tor error the baseline did not.
+          set -o pipefail
+          mkdir -p results
+          python3 src/scripts/ci/shadow_compare.py tornet tornet-patched \
+            --converge-time "$CONVERGE_TIME" |
+            tee -a "$GITHUB_STEP_SUMMARY" results/comparison.md
+
       - name: Assemble the final artifact
         if: always()
+        env:
+          SEED: ${{ needs.setup.outputs.seed }}
         run: |
           mkdir -p results/pdfs
           cp -r tornet tornet-patched results/ 2>/dev/null || true
           # Collect only from the plot prefix: searching the whole workspace
           # also sweeps in matplotlib's bundled toolbar icons from the venv.
           cp pdfs/*.pdf results/pdfs/ 2>/dev/null || true
-          echo "${{ needs.setup.outputs.seed }}" > results/seed.txt
+          echo "$SEED" > results/seed.txt
           n=$(find results/pdfs -name '*.pdf' | wc -l | tr -d ' ')
           echo "collected $n plot PDFs"
           if [ "$n" -eq 0 ]; then
