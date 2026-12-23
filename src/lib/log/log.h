@@ -18,6 +18,7 @@
 #include "lib/cc/compat_compiler.h"
 #include "lib/defs/logging_types.h"
 #include "lib/testsupport/testsupport.h"
+#include "lib/thread/threads.h"
 
 #ifdef HAVE_SYSLOG_H
 #include <syslog.h>
@@ -203,7 +204,14 @@ void tor_log_update_sigsafe_err_fds(void);
 struct smartlist_t;
 void tor_log_get_logfile_names(struct smartlist_t *out);
 
-extern int log_global_min_severity_;
+/* Every thread reads this without holding the log mutex. Plain reads and
+ * assignments of an atomic_int are atomic, so users need no wrappers. */
+#ifdef HAVE_WORKING_STDATOMIC
+typedef atomic_int log_min_severity_t;
+#else
+typedef int log_min_severity_t;
+#endif
+extern log_min_severity_t log_global_min_severity_;
 
 #ifdef TOR_COVERAGE
 /* For coverage builds, we try to avoid our log_debug optimization, since it
