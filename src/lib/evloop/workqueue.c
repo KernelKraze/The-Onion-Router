@@ -336,7 +336,7 @@ worker_thread_main(void *thread_)
     }
 
     /* lock must be held at this point. */
-    while (worker_thread_has_work(thread)) {
+    while (!pool->exit && worker_thread_has_work(thread)) {
       /* lock must be held at this point. */
       if (thread->in_pool->generation != thread->generation) {
         void *arg = thread->in_pool->update_args[thread->index];
@@ -375,7 +375,7 @@ worker_thread_main(void *thread_)
         goto exit;
     }
     /* At this point the lock is held, and there is no work in this thread's
-     * queue. */
+     * queue, or the pool is shutting down. */
 
     /* TODO: support an idle-function */
 
@@ -759,6 +759,9 @@ threadpool_new(int n_threads,
 
 /**
  * Free up the resources allocated by worker threads, worker thread pool, ...
+ *
+ * Wait for each worker to finish the work function it is running. Work that no
+ * worker has started is freed without being run.
  */
 void
 threadpool_free_(threadpool_t *pool)

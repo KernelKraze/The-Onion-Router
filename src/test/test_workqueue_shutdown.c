@@ -9,6 +9,7 @@
  *   (none)   workers are still running work
  *   idle     workers have finished all work and wait for more
  *   update   an update is queued that not every worker has run
+ *   backlog  far more work is queued than the workers can finish
  *
  * TOR_TEST_WORKQUEUE_ROUNDS sets how many times to repeat, and
  * TOR_TEST_WORKQUEUE_DEADLINE the seconds to allow, 0 for no limit.
@@ -25,6 +26,7 @@
 #include "lib/crypt_ops/crypto_init.h"
 #include "lib/log/log.h"
 #include "lib/malloc/malloc.h"
+#include "lib/thread/threads.h"
 #include "lib/time/compat_time.h"
 
 /* A race needs repetition to show, but the idle case sleeps in each round, so
@@ -32,6 +34,8 @@
 #define N_ROUNDS_DEFAULT 10
 /* Work items to queue in each round. */
 #define N_ITEMS 200
+/* How long each item takes in backlog mode. */
+#define BACKLOG_ITEM_MSEC 20
 
 static int
 n_rounds(void)
@@ -77,6 +81,15 @@ work_fn(void *state, void *arg)
   (void)state; (void)arg;
   return WQ_RPL_REPLY;
 }
+static atomic_counter_t n_slow_items_run;
+static workqueue_reply_t
+slow_work_fn(void *state, void *arg)
+{
+  (void)state; (void)arg;
+  tor_sleep_msec(BACKLOG_ITEM_MSEC);
+  atomic_counter_add(&n_slow_items_run, 1);
+  return WQ_RPL_REPLY;
+}
 static int n_args_freed = 0;
 static void
 free_work_arg(void *arg)
@@ -116,20 +129,23 @@ main(int argc, char **argv)
 {
   int idle = (argc > 1 && !strcmp(argv[1], "idle"));
   int update = (argc > 1 && !strcmp(argv[1], "update"));
+  int backlog = (argc > 1 && !strcmp(argv[1], "backlog"));
   init_logging(1);
   if (crypto_global_init(0, NULL, NULL) < 0)
     return 2;
   const int rounds = n_rounds();
   set_deadline(rounds);
+  atomic_counter_init(&n_slow_items_run);
   for (int iter = 1; iter <= rounds; iter++) {
     replyqueue_t *rq = replyqueue_new(0);
     if (!rq) { printf("iter %d: replyqueue_new failed\n", iter); return 2; }
     threadpool_t *tp = threadpool_new(8, rq, new_state, free_state, NULL);
     if (!tp) { printf("iter %d: threadpool_new failed\n", iter); return 2; }
     n_args_freed = 0;
+    atomic_counter_exchange(&n_slow_items_run, 0);
     for (int i = 0; i < N_ITEMS; i++)
-      threadpool_queue_work(tp, work_fn, reply_fn, free_work_arg,
-                            tor_malloc_zero(8));
+      threadpool_queue_work(tp, backlog ? slow_work_fn : work_fn, reply_fn,
+                            free_work_arg, tor_malloc_zero(8));
     /* The second update frees the arguments of the first that no worker has
      * taken yet. */
     for (int i = 0; update && i < 2; i++) {
@@ -145,6 +161,10 @@ main(int argc, char **argv)
     if (n_args_freed != N_ITEMS) {
       printf("iter %d: freed %d of %d work arguments\n",
              iter, n_args_freed, N_ITEMS);
+      return 1;
+    }
+    if (atomic_counter_get(&n_slow_items_run) == N_ITEMS) {
+      printf("iter %d: ran the whole backlog before exiting\n", iter);
       return 1;
     }
     printf("iter %d ok\n", iter);

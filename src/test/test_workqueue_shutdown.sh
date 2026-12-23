@@ -3,7 +3,7 @@
 BIN="${builddir:-.}/src/test/test_workqueue_shutdown"
 
 rc=0
-for mode in busy idle update; do
+for mode in busy idle update backlog; do
     case "$mode" in
         busy) "$BIN" ;;
         *)    "$BIN" "$mode" ;;
