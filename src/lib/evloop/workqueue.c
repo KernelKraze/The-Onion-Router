@@ -96,6 +96,16 @@ struct threadpool_t {
   int exit;
   /** Mutex for controlling worker threads' startup and exit. */
   tor_mutex_t control_lock;
+  /** Signaled whenever a worker thread starts or exits. Only the main thread
+   * waits on it. */
+  tor_cond_t worker_count_cond;
+  /** Number of worker threads that have started and not yet exited. Protected
+   * by control_lock. */
+  int n_workers_running;
+  /** Number of worker threads spawned and not yet exited. Unlike
+   * n_workers_running, this counts threads that have not started to run, so
+   * shutdown waits for them too. Protected by control_lock. */
+  int n_workers_alive;
 };
 
 /** Used to put a workqueue_priority_t value into a bitfield. */
@@ -278,34 +288,23 @@ worker_thread_extract_next_work(workerthread_t *thread)
 static void
 worker_thread_main(void *thread_)
 {
-  static int n_worker_threads_running = 0;
-  static unsigned long control_lock_owner = 0;
   workerthread_t *thread = thread_;
   threadpool_t *pool = thread->in_pool;
   workqueue_entry_t *work;
   workqueue_reply_t result;
 
   tor_mutex_acquire(&pool->control_lock);
+  pool->n_workers_running++;
   log_debug(LD_GENERAL, "Worker thread %u/%u has started [TID: %lu].",
-            n_worker_threads_running + 1, pool->n_threads_max,
+            pool->n_workers_running, pool->n_threads_max,
             tor_get_thread_id());
 
-  if (++n_worker_threads_running == pool->n_threads_max)
-    tor_cond_signal_one(&pool->condition);
-
+  tor_cond_signal_one(&pool->worker_count_cond);
   tor_mutex_release(&pool->control_lock);
 
   /* Wait until all worker threads have started.
    * pool->lock must be prelocked here. */
   tor_mutex_acquire(&pool->lock);
-
-  if (control_lock_owner == 0) {
-    /* pool->control_lock stays locked. This is required for the main thread
-     * to wait for the worker threads to exit on shutdown, so the memory
-     * clean up won't begin before all threads have exited. */
-    tor_mutex_acquire(&pool->control_lock);
-    control_lock_owner = tor_get_thread_id();
-  }
 
   log_debug(LD_GENERAL, "Worker thread has entered the work loop [TID: %lu].",
             tor_get_thread_id());
@@ -363,6 +362,11 @@ worker_thread_main(void *thread_)
 
     /* TODO: support an idle-function */
 
+    /* The exit signal has no waiter if it is sent while this thread runs a
+     * work function, so recheck the flag before sleeping. */
+    if (pool->exit)
+      continue;
+
     /* Okay. Now, wait till somebody has work for us. */
     if (tor_cond_wait(&pool->condition, &pool->lock, NULL) < 0) {
       log_warn(LD_GENERAL, "Fail tor_cond_wait.");
@@ -370,28 +374,21 @@ worker_thread_main(void *thread_)
   }
 
 exit:
-  /* At this point pool->lock must be held */
+  tor_mutex_release(&pool->lock);
 
-  log_debug(LD_GENERAL, "Worker thread %u/%u has exited [TID: %lu].",
-            pool->n_threads_max - n_worker_threads_running + 1,
-            pool->n_threads_max, tor_get_thread_id());
+  /* The main thread may free the pool as soon as control_lock is released
+   * below, so this must be the last use of it. */
+  tor_mutex_acquire(&pool->control_lock);
+  pool->n_workers_running--;
+  pool->n_workers_alive--;
 
-  if (tor_get_thread_id() == control_lock_owner) {
-    /* Wait for the other worker threads to exit so we
-     * can safely unlock pool->control_lock. */
-    while (n_worker_threads_running > 1) {
-      tor_mutex_release(&pool->lock);
-      tor_sleep_msec(10);
-      tor_mutex_acquire(&pool->lock);
-    }
+  log_debug(LD_GENERAL, "Worker thread exited. %d/%u remaining [TID: %lu].",
+            pool->n_workers_running, pool->n_threads_max,
+            tor_get_thread_id());
 
-    tor_mutex_release(&pool->lock);
-    /* Let the main thread know, the last worker thread has exited. */
-    tor_mutex_release(&pool->control_lock);
-  } else {
-    --n_worker_threads_running;
-    tor_mutex_release(&pool->lock);
-  }
+  tor_cond_signal_one(&pool->worker_count_cond);
+
+  tor_mutex_release(&pool->control_lock);
 }
 
 /** Put a reply on the reply queue.  The reply must not currently be on
@@ -583,7 +580,6 @@ threadpool_start_threads(threadpool_t *pool, int n)
   if (n > MAX_THREADS)
     n = MAX_THREADS;
 
-  tor_mutex_acquire(&pool->control_lock);
   tor_mutex_acquire(&pool->lock);
 
   if (pool->n_threads < n)
@@ -601,12 +597,20 @@ threadpool_start_threads(threadpool_t *pool, int n)
     int32_t chance = (pool->n_threads & 1) ? CHANCE_STRICT : CHANCE_PERMISSIVE;
 
     void *state = pool->new_thread_state_fn(pool->new_thread_state_arg);
+
+    tor_mutex_acquire(&pool->control_lock);
+    pool->n_workers_alive++;
+    tor_mutex_release(&pool->control_lock);
+
     workerthread_t *thr = workerthread_new(chance,
                                            state, pool, pool->reply_queue);
 
     if (!thr) {
       //LCOV_EXCL_START
       tor_assert_nonfatal_unreached();
+      tor_mutex_acquire(&pool->control_lock);
+      pool->n_workers_alive--;
+      tor_mutex_release(&pool->control_lock);
       pool->free_thread_state_fn(state);
       status = -1;
       goto check_status;
@@ -618,9 +622,13 @@ threadpool_start_threads(threadpool_t *pool, int n)
 
   struct timeval tv = {.tv_sec = 30, .tv_usec = 0};
 
-  /* Wait for the last launched thread to confirm us, it has started.
-   * Wait max 30 seconds */
-  status = tor_cond_wait(&pool->condition, &pool->control_lock, &tv);
+  /* Wait for every thread to confirm that it has started. Wait max 30 seconds
+   * for each confirmation. The threads can't take work yet: they block on
+   * pool->lock. */
+  tor_mutex_acquire(&pool->control_lock);
+  while (status == 0 && pool->n_workers_running < pool->n_threads)
+    status = tor_cond_wait(&pool->worker_count_cond, &pool->control_lock, &tv);
+  tor_mutex_release(&pool->control_lock);
 
 check_status:
   switch (status) {
@@ -648,9 +656,6 @@ check_status:
 
   /* Let worker threads enter the work loop. */
   tor_mutex_release(&pool->lock);
-  /* Let one of the worker threads take the ownership of pool->control_lock.
-   * This is required for compliance with POSIX. */
-  tor_mutex_release(&pool->control_lock);
 
   return status;
 }
@@ -673,14 +678,11 @@ threadpool_stop_threads(threadpool_t *pool)
 
   tor_mutex_release(&pool->lock);
 
-  /* Wait until all worker threads have exited.
-   * pool->control_lock must be prelocked here. */
   tor_mutex_acquire(&pool->control_lock);
-  /* Unlock required, else main thread hangs on mutex uninit. */
+  while (pool->n_workers_alive > 0)
+    tor_cond_wait(&pool->worker_count_cond, &pool->control_lock, NULL);
   tor_mutex_release(&pool->control_lock);
 
-  /* If this message appears in the log before all threads have confirmed
-   * their exit, then pool->control_lock wasn't prelocked for some reason. */
   log_debug(LD_GENERAL, "All worker threads have exited.");
 }
 
@@ -703,6 +705,7 @@ threadpool_new(int n_threads,
   tor_mutex_init_nonrecursive(&pool->lock);
   tor_cond_init(&pool->condition);
   tor_mutex_init_nonrecursive(&pool->control_lock);
+  tor_cond_init(&pool->worker_count_cond);
   pool->exit = 0;
 
   unsigned i;
@@ -740,6 +743,7 @@ threadpool_free_(threadpool_t *pool)
   log_debug(LD_GENERAL, "Beginning to clean up...");
 
   tor_cond_uninit(&pool->condition);
+  tor_cond_uninit(&pool->worker_count_cond);
   tor_mutex_uninit(&pool->lock);
   tor_mutex_uninit(&pool->control_lock);
 
