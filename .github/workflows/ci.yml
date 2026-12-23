@@ -34,9 +34,9 @@ jobs:
             cc: gcc
           - os: ubuntu-24.04-arm
             cc: clang
-          - os: macos-14
-            cc: clang
           - os: macos-15
+            cc: clang
+          - os: macos-26
             cc: clang
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
@@ -720,18 +720,14 @@ jobs:
 
   raspberry-pi:
     name: Raspberry Pi aarch64
-    runs-on: ubuntu-24.04
-    timeout-minutes: 120
-    continue-on-error: true
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v7
 
-      - name: Set up QEMU
-        uses: docker/setup-qemu-action@v3
-
       - name: Build inside arm64 Ubuntu container
         run: |
-          docker run --platform linux/arm64 --rm -v $PWD:/work -w /work \
+          docker run --rm -v $PWD:/work -w /work \
             arm64v8/ubuntu:24.04 bash -c "
             set -e
             apt-get update -q
@@ -762,12 +758,9 @@ jobs:
             cp src/app/tor src/app/tor-production-raspberry-pi-aarch64
             strip src/app/tor-production-raspberry-pi-aarch64
 
-            # This is the only arm64 we build on, and until now it only
-            # compiled. That is the wrong way round for this branch: the
-            # changes here are to thread synchronisation, aarch64 has a
+            # The changes here are to thread synchronisation, aarch64 has a
             # weaker memory model than x86-64, and #41209 was reported from
-            # an arm64 machine. Everything under QEMU is slow, so run the
-            # parts that bear on those changes rather than the whole suite.
+            # an arm64 machine, so test the binary that gets published.
             make -j4 src/test/test src/test/test_workqueue \
                  src/test/test_workqueue_shutdown
             ./src/test/test
@@ -783,10 +776,7 @@ jobs:
                 exit 1
               fi
             done
-            # QEMU is slow enough that the binary's own deadline would fire
-            # on a run that was going to pass, so widen it.
-            TOR_TEST_WORKQUEUE_DEADLINE=600 \
-              sh src/test/test_workqueue_shutdown.sh
+            sh src/test/test_workqueue_shutdown.sh
 
             make clean
             ./configure --enable-fragile-hardening --disable-asciidoc
@@ -869,9 +859,9 @@ jobs:
             - Ubuntu 24.04 (clang)
             - Ubuntu 22.04 arm64 (gcc)
             - Ubuntu 24.04 arm64 (clang)
-            - macOS 14 (clang)
             - macOS 15 (clang)
-            - Raspberry Pi aarch64 (QEMU arm64 container)
+            - macOS 26 (clang)
+            - Raspberry Pi aarch64 (arm64 container)
             - Windows mingw64 (production only)
 
             Naming: `<platform>-<cc>-[production|debug]`
@@ -886,7 +876,7 @@ jobs:
               `apt install libasan6`
             - tor-debug-raspberry-pi-aarch64
               `apt install libasan8`
-            - tor-debug-macos-14-clang, tor-debug-macos-15-clang
+            - tor-debug-macos-15-clang, tor-debug-macos-26-clang
               libclang_rt.asan_osx_dynamic.dylib, from a matching Xcode or
               LLVM install; there is no package for it on its own
             - tor-debug-ubuntu-24.04-clang, tor-debug-ubuntu-24.04-arm-clang
