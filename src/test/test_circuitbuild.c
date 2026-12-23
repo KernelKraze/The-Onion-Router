@@ -1746,6 +1746,21 @@ test_circuit_send_next_onion_skin(void *arg)
   setup_full_capture_of_logs(LOG_WARN);
   tor_capture_bugs_(1);
 
+  /* Fail if the circuit has no channel to its first hop */
+  server = 0;
+  origin_circ = new_test_origin_circuit(false,
+                                        circ_start_time,
+                                        1,
+                                        &single_fakehop);
+  tt_ptr_op(origin_circ, OP_NE, NULL);
+  tt_ptr_op(origin_circ->base_.n_chan, OP_EQ, NULL);
+  tt_int_op(circuit_send_next_onion_skin(origin_circ), OP_EQ,
+            -END_CIRC_REASON_INTERNAL);
+  tt_int_op(smartlist_len(tor_get_captured_bug_log_()), OP_EQ, 1);
+  tt_str_op(smartlist_get(tor_get_captured_bug_log_(), 0), OP_EQ,
+            "!(!circ->base_.n_chan)");
+  mock_clean_saved_logs();
+
   /* Try an extend, but fail the client valid address family check */
   server = 0;
   origin_circ = new_test_origin_circuit(true,
