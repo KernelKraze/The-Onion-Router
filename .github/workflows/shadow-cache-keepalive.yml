@@ -21,6 +21,9 @@ env:
   # Must match shadow-sim.yml, or this warms the wrong key.
   SHADOW_VERSION: v3.3.0
 
+permissions:
+  contents: read
+
 jobs:
   keep-warm:
     runs-on: ubuntu-24.04
@@ -28,14 +31,14 @@ jobs:
     steps:
       - name: Touch shadow build cache
         id: shadow
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@v6
         with:
           path: ~/.local
           key: shadow-${{ env.SHADOW_VERSION }}-${{ runner.os }}-ubuntu24
 
       - name: Touch staged network data cache
         id: staged
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@v6
         with:
           path: staged
           key: tornettools-staged-2023-04-v2

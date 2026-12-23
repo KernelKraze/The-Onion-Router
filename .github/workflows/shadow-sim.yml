@@ -55,6 +55,9 @@ env:
   HS_USER_SCALE: ${{ github.event.inputs.onion_service_user_scale || '1.0' }}
   HS_PERF_CLIENTS: ${{ github.event.inputs.torperf_num_onion_service || '100' }}
 
+permissions:
+  contents: read
+
 jobs:
   setup:
     name: Build and generate the network
@@ -64,12 +67,12 @@ jobs:
       seed: ${{ steps.seed.outputs.seed }}
     steps:
       - name: Checkout patched tree
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           path: tor-patched
 
       - name: Checkout baseline tree
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           ref: ${{ env.BASE_REF }}
           path: tor-baseline
@@ -96,7 +99,7 @@ jobs:
 
       - name: Restore shadow build cache
         id: shadow-cache
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: ~/.local
           key: shadow-${{ env.SHADOW_VERSION }}-${{ runner.os }}-ubuntu24
@@ -166,7 +169,7 @@ jobs:
 
       - name: Restore staged network data cache
         id: stage-cache
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: staged
           # v2: the staged set now carries tor_metrics_*.json as well.
@@ -250,7 +253,7 @@ jobs:
           du -sh tornet
 
       - name: Hand the network and both binaries to the simulation jobs
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: shadow-setup
           path: |
@@ -285,7 +288,7 @@ jobs:
 
       - name: Restore shadow build cache
         id: shadow-cache
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@v6
         with:
           path: ~/.local
           key: shadow-${{ env.SHADOW_VERSION }}-${{ runner.os }}-ubuntu24
@@ -300,7 +303,7 @@ jobs:
         run: echo "$HOME/.local/bin" >> "$GITHUB_PATH"
 
       - name: Fetch the generated network and the binaries
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: shadow-setup
 
@@ -456,7 +459,7 @@ jobs:
 
       - name: Upload this arm's results
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: shadow-arm-${{ matrix.arm }}
           path: out/
@@ -476,13 +479,13 @@ jobs:
             python3-scipy python3-numpy git
 
       - name: Fetch both arms
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           pattern: shadow-arm-*
           merge-multiple: true
 
       - name: Restore staged network data cache
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@v6
         with:
           path: staged
           key: tornettools-staged-2023-04-v2
@@ -532,7 +535,7 @@ jobs:
 
       - name: Upload results
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: shadow-sim-results
           path: results/
