@@ -1283,6 +1283,43 @@ test_cfmt_relay_msg_encoding_simple(void *arg)
   tor_free(mem_op_hex_tmp);
 }
 
+/** Encode and copy a message whose body is NULL and whose length is 0. Only
+ * UBSan can tell that memcpy() got the NULL. */
+static void
+test_cfmt_relay_msg_null_body(void *arg)
+{
+  (void)arg;
+  relay_msg_t msg;
+  relay_msg_t *copy = NULL;
+  cell_t cell;
+  char *mem_op_hex_tmp = NULL;
+
+  memset(&msg, 0, sizeof(msg));
+  msg.command = RELAY_COMMAND_DROP;
+
+  tt_int_op(relay_msg_encode_cell(RELAY_CELL_FORMAT_V0, &msg, &cell),
+            OP_EQ, 0);
+  // command, recognized, streamid, digest, len, zero-padding.
+  test_memeq_hex(cell.payload,
+                 "0A" "0000" "0000" "00000000" "0000" "00000000");
+
+  tt_int_op(relay_msg_encode_cell(RELAY_CELL_FORMAT_V1, &msg, &cell),
+            OP_EQ, 0);
+  // tag, command, len, zero-padding.
+  test_memeq_hex(cell.payload,
+                 "00000000000000000000000000000000"
+                 "0A" "0000" "00000000");
+
+  copy = relay_msg_copy(&msg);
+  tt_int_op(copy->command, OP_EQ, RELAY_COMMAND_DROP);
+  tt_int_op(copy->length, OP_EQ, 0);
+  tt_ptr_op(copy->body, OP_NE, NULL);
+
+ done:
+  relay_msg_free(copy);
+  tor_free(mem_op_hex_tmp);
+}
+
 /** Helper for test_cfmt_relay_cell_padding.
  * Requires that that the body of 'msg' ends with 'pre_padding_byte',
  * and that  when encoded, the zero-padding (if any) will appear at
@@ -1625,6 +1662,7 @@ struct testcase_t cell_format_tests[] = {
   TEST(resolved_cells, 0),
   TEST(is_destroy, 0),
   TEST(relay_msg_encoding_simple, 0),
+  TEST(relay_msg_null_body, 0),
   TEST(relay_cell_padding, 0),
   TEST(relay_msg_encoding_error, 0),
   TEST(relay_msg_decoding_simple, 0),
