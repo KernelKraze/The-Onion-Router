@@ -245,6 +245,15 @@ jobs:
           make src/test/test_workqueue_shutdown
           TOR_TEST_WORKQUEUE_ROUNDS=50 sh src/test/test_workqueue_shutdown.sh
 
+      # The programs above test the pool alone. These include the handshake,
+      # consensus diff and proof-of-work jobs that tor gives to it.
+      - name: Unit tests under TSan
+        env:
+          TSAN_OPTIONS: halt_on_error=1
+        run: |
+          make src/test/test
+          ./src/test/test
+
   asan-workqueue:
     name: ASan/UBSan workqueue (${{ matrix.arch }})
     runs-on: ${{ matrix.runner }}
