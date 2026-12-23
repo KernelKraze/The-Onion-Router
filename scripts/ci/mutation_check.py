@@ -9,10 +9,8 @@ entry of that kind the script puts one fix back to its broken form, rebuilds,
 and runs the test that is meant to guard it. A test that still passes means
 the fix could be reverted unnoticed, and the entry is reported as MISSED.
 
-Two changes have no entry. threadpool_stop_threads() waits on n_workers_alive
-instead of n_workers_running, which differs only after thread start has timed
-out (30 s). compiler_a64.c writes 4-byte instructions only, so its stores are
-aligned with and without the memcpy().
+One change has no entry: compiler_a64.c writes 4-byte instructions only, so
+its stores are aligned with and without the memcpy().
 
 Set MUTATION_MAKE_ARGS to pass extra arguments to make (the Apple archiver
 override on macOS, for example). Exits 1 if any entry is MISSED, stale or
@@ -164,6 +162,15 @@ ENTRIES: List[Entry] = [
           '    tor_cond_wait(&pool->worker_count_cond, &pool->control_lock, '
           'NULL);\n',
           '',
+          'plain', SD),
+    Entry('workqueue: wait for threads that have not run', W,
+          '  while (pool->n_workers_alive > 0)',
+          '  while (pool->n_workers_running > 0)',
+          'plain', SD),
+    Entry('workqueue: uncount a thread that was not made', W,
+          '      tor_mutex_acquire(&pool->control_lock);\n'
+          '      pool->n_workers_alive--;\n',
+          '      tor_mutex_acquire(&pool->control_lock);\n',
           'plain', SD),
     Entry('workqueue: free pending work', W,
           '      workqueue_entry_discard(work);\n    }\n  }',
