@@ -11,6 +11,11 @@ name: Shadow network simulation
 # shadow.data is tens of gigabytes, so it must not travel between jobs. Each
 # arm parses its own results and hands on only tornet.plot.data, which is a
 # few hundred kilobytes.
+#
+# tornettools alone gives every tor one CPU, one client process per hundred
+# users and relays that never stop, which leaves the thread pool under test
+# almost idle. scripts/ci/shadow_realism.py changes the generated network to
+# give each tor several worker threads and to stop and restart some relays.
 on:
   workflow_dispatch:
     inputs:
@@ -35,6 +40,15 @@ on:
       seed:
         description: RNG seed (leave blank for random)
         default: ""
+      process_scale:
+        description: "tor processes per simulated user; 1 gives every user a tor of their own"
+        default: "0.05"
+      num_cpus:
+        description: "Worker threads per tor, two at least"
+        default: "4"
+      restart_fraction:
+        description: Fraction of relays that stop and start again during the run
+        default: "0.1"
   schedule:
     - cron: '0 2 * * 6'
 
@@ -47,6 +61,8 @@ env:
   # One simulation takes a little over two hours at this scale, and
   # onion-service traffic rides six-hop circuits, so raising the scale and the
   # duration together will not fit even with the arms running side by side.
+  # Those figures predate the extra client processes, worker threads and
+  # restarts below, which cost more time and memory.
   SCALE: ${{ github.event.inputs.network_scale || '0.005' }}
   SIM_TIME: ${{ github.event.inputs.sim_time || '30 minutes' }}
   # tornettools discards everything before this point when it parses, so a run
@@ -55,6 +71,9 @@ env:
   CONVERGE_TIME: ${{ github.event.inputs.converge_time || '600' }}
   HS_USER_SCALE: ${{ github.event.inputs.onion_service_user_scale || '1.0' }}
   HS_PERF_CLIENTS: ${{ github.event.inputs.torperf_num_onion_service || '100' }}
+  PROCESS_SCALE: ${{ github.event.inputs.process_scale || '0.05' }}
+  NUM_CPUS: ${{ github.event.inputs.num_cpus || '4' }}
+  RESTART_FRACTION: ${{ github.event.inputs.restart_fraction || '0.1' }}
   # The tools are pinned to commits so that a change upstream cannot alter
   # what the two arms are measured with between one weekly run and the next.
   TORNETTOOLS_COMMIT: e0b0b1297ba803977265d3abcac0907cf18d4363
@@ -255,41 +274,29 @@ jobs:
       - name: Generate network
         run: |
           . toolsenv/bin/activate
-          tornettools generate \
+          # --seed is a global option, so it goes before "generate".
+          tornettools --seed "$SEED" generate \
             staged/relayinfo_staging_2023-04-01--2023-04-30.json \
             staged/userinfo_staging_2023-04-01--2023-04-30.json \
             staged/networkinfo_staging.gml \
             staged/tmodel-ccs2018.github.io \
             --network_scale "$SCALE" \
+            --process_scale "$PROCESS_SCALE" \
             --onion_service_user_scale "$HS_USER_SCALE" \
             --torperf_num_onion_service "$HS_PERF_CLIENTS" \
             --prefix tornet
           # Both flags are needed. onion_service_user_scale is what creates the
           # onion-service servers, and it defaults to 0, so asking for perf
           # clients alone would leave them with nothing to connect to.
-          python3 - "$SIM_TIME" <<'EOF'
-          import os, sys, yaml
-          with open("tornet/shadow.config.yaml") as f:
-              cfg = yaml.safe_load(f)
-          cfg.setdefault("host_option_defaults", {})
-          cfg["host_option_defaults"]["pcap_enabled"] = False
-          cfg["general"]["stop_time"] = sys.argv[1]
-          cfg["general"]["seed"] = int(os.environ["SEED"])
-          with open("tornet/shadow.config.yaml", "w") as f:
-              yaml.dump(cfg, f, sort_keys=False)
-
-          # Check the generated network here rather than downstream: the only
-          # record of what was generated, simulation_info.json, is written by
-          # the parse step, which is hours of simulation away. The host list is
-          # available now and says the same thing.
-          hosts = cfg["hosts"]
-          hs = sorted(h for h in hosts if "onionservice" in h)
-          print(f"{len(hosts)} hosts, of which {len(hs)} carry onion-service"
-                f" traffic")
-          if not hs:
-              raise SystemExit("no onion-service hosts generated; every "
-                               ".onionservice metric would come back empty")
-          EOF
+          #
+          # The script also checks the generated network here rather than
+          # downstream: the only record of what was generated,
+          # simulation_info.json, is written by the parse step, which is hours
+          # of simulation away.
+          python3 tor-patched/scripts/ci/shadow_realism.py tornet \
+            --stop-time "$SIM_TIME" --converge-time "$CONVERGE_TIME" \
+            --seed "$SEED" --num-cpus "$NUM_CPUS" \
+            --restart-fraction "$RESTART_FRACTION"
           # parallelism is deliberately left alone here and set in each
           # simulation job, which is where the core count actually applies.
           du -sh tornet
