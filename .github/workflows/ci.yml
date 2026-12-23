@@ -294,6 +294,12 @@ jobs:
         env:
           ASAN_OPTIONS: detect_leaks=1
         run: |
+          # One process each: a leak in a forked child is not reported as a
+          # failure by the test runner.
+          for t in cpuworker_free_pending consdiffmgr/free_pending \
+                   hs_pow/free_pending; do
+            ./src/test/test --no-fork "$t"
+          done
           ./src/test/test_workqueue
           ./src/test/test_workqueue -T 16
           make src/test/test_workqueue_shutdown
@@ -474,6 +480,7 @@ jobs:
           run_one busy   "$B"
           run_one idle   "$B" idle
           run_one update "$B" update
+          run_one backlog "$B" backlog
           run_one unittest ./src/test/test_workqueue
           exit $status
 
@@ -491,10 +498,10 @@ jobs:
           # hold for a while before a failure here can mean anything.
           #
           # The first run took one second for one round, so the round count
-          # was costing coverage and buying nothing. All three teardown
+          # was costing coverage and buying nothing. All four teardown
           # shapes, twenty rounds each.
           status=0
-          for mode in "" idle update; do
+          for mode in "" idle update backlog; do
             echo "== ${mode:-busy}"
             TOR_TEST_WORKQUEUE_ROUNDS=20 TOR_TEST_WORKQUEUE_DEADLINE=0 \
               valgrind --tool=helgrind \
