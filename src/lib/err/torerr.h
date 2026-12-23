@@ -36,7 +36,7 @@ void tor_raw_assertion_failed_msg_(const char *file, int line,
 /** Maximum number of fds that will get notifications if we crash */
 #define TOR_SIGSAFE_LOG_MAX_FDS 8
 
-void tor_log_err_sigsafe(const char *m, ...);
+void tor_log_err_sigsafe(const char *m, ...) ATTR_SENTINEL;
 int tor_log_get_sigsafe_err_fds(const int **out);
 void tor_log_set_sigsafe_err_fds(const int *fds, int n);
 void tor_log_reset_sigsafe_err_fds(void);
