@@ -526,7 +526,8 @@ string_is_utf8(const char *str, size_t len)
       // Use the low-level logging function, so that the log module can
       // validate UTF-8 (if needed in future code)
       tor_log_err_sigsafe(
-        "BUG: string_is_utf8() called with NULL str but non-zero len.");
+        "BUG: string_is_utf8() called with NULL str but non-zero len.",
+        NULL);
       // Since it's a bug, we should probably reject this string
       return false;
     }
