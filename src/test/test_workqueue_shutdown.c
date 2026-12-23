@@ -7,6 +7,7 @@
  *
  * argv[1] selects the state:
  *   (none)   workers are still running work
+ *   unused   workers have only just started, and never had any work
  *   idle     workers have finished all work and wait for more
  *   update   an update is queued that not every worker has run
  *   backlog  far more work is queued than the workers can finish
@@ -39,6 +40,8 @@
 #define N_THREADS 8
 /* Work items to queue in each round. */
 #define N_ITEMS 200
+/* Pools to create in each round of unused mode, which has nothing to do. */
+#define UNUSED_POOLS 5
 /* How long each item takes in backlog mode. */
 #define BACKLOG_ITEM_MSEC 20
 /* In nospawn mode, the thread that cannot be created. */
@@ -236,6 +239,7 @@ test_failed_start(int rounds, int late)
 int
 main(int argc, char **argv)
 {
+  int unused = (argc > 1 && !strcmp(argv[1], "unused"));
   int idle = (argc > 1 && !strcmp(argv[1], "idle"));
   int update = (argc > 1 && !strcmp(argv[1], "update"));
   int backlog = (argc > 1 && !strcmp(argv[1], "backlog"));
@@ -244,8 +248,11 @@ main(int argc, char **argv)
   init_logging(1);
   if (crypto_global_init(0, NULL, NULL) < 0)
     return 2;
-  const int rounds = n_rounds();
+  int rounds = n_rounds();
   set_deadline(rounds);
+  if (unused)
+    rounds *= UNUSED_POOLS;
+  const int n_items = unused ? 0 : N_ITEMS;
   atomic_counter_init(&n_slow_items_run);
   atomic_counter_init(&n_crypto_cleanups);
   atomic_counter_init(&n_states);
@@ -264,7 +271,7 @@ main(int argc, char **argv)
     n_args_freed = 0;
     atomic_counter_exchange(&n_slow_items_run, 0);
     atomic_counter_exchange(&n_crypto_cleanups, 0);
-    for (int i = 0; i < N_ITEMS; i++) {
+    for (int i = 0; i < n_items; i++) {
       threadpool_queue_work(tp, backlog ? slow_work_fn : work_fn, reply_fn,
                             free_work_arg, tor_malloc_zero(8));
       if (iter == 1 && i == 0)
@@ -287,9 +294,9 @@ main(int argc, char **argv)
              iter);
       return 1;
     }
-    if (n_args_freed != N_ITEMS) {
+    if (n_args_freed != n_items) {
       printf("iter %d: freed %d of %d work arguments\n",
-             iter, n_args_freed, N_ITEMS);
+             iter, n_args_freed, n_items);
       return 1;
     }
     if (atomic_counter_get(&n_slow_items_run) == N_ITEMS) {
