@@ -1,0 +1,93 @@
+name: CodeQL
+
+on:
+  push:
+    branches: ['ci/**', 'refactor/**']
+  pull_request:
+    branches: ['ci/**', 'refactor/**']
+  schedule:
+    # New queries ship with the CodeQL bundle, so unchanged code can gain alerts.
+    - cron: '23 4 * * 1'
+  workflow_dispatch:
+    inputs:
+      ref:
+        # Branches meant for upstream carry no .github directory, so a push to
+        # one of them starts nothing. Name the branch here to analyze it.
+        description: 'Branch to analyze (default: the branch the run starts from)'
+        required: false
+        default: ''
+
+permissions:
+  contents: read
+
+env:
+  MAKEFLAGS: -j4
+
+jobs:
+  c-cpp:
+    name: C/C++
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    permissions:
+      contents: read
+      security-events: write
+    steps:
+      - uses: actions/checkout@v4
+        id: checkout
+        with:
+          ref: ${{ inputs.ref }}
+
+      - name: Install dependencies
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q build-essential automake autoconf \
+            libtool pkg-config libevent-dev libssl-dev zlib1g-dev \
+            liblzma-dev libzstd-dev libseccomp-dev libsystemd-dev python3
+
+      # CodeQL sees only what the compiler sees. --enable-gpl adds the onion
+      # service PoW solver, and libseccomp-dev above adds sandbox.c.
+      - name: Configure
+        run: |
+          ./autogen.sh
+          ./configure --disable-asciidoc --enable-gpl
+
+      # After configure, so that conftest.c files stay out of the database.
+      - uses: github/codeql-action/init@v4
+        with:
+          languages: c-cpp
+          build-mode: manual
+          queries: security-extended
+
+      # The tor binary alone: "make" would also analyze the unit tests.
+      - name: Build
+        run: |
+          make micro-revision.i
+          make src/app/tor
+
+      - uses: github/codeql-action/analyze@v4
+        with:
+          category: /language:c-cpp
+          # Without these, alerts for inputs.ref would be filed under the
+          # branch the run was started from.
+          ref: ${{ inputs.ref && format('refs/heads/{0}', inputs.ref) || github.ref }}
+          sha: ${{ inputs.ref && steps.checkout.outputs.commit || github.sha }}
+
+  workflows:
+    name: GitHub Actions
+    if: ${{ !inputs.ref }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      security-events: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: github/codeql-action/init@v4
+        with:
+          languages: actions
+          build-mode: none
+
+      - uses: github/codeql-action/analyze@v4
+        with:
+          category: /language:actions
