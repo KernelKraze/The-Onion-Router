@@ -10,6 +10,8 @@
  *   idle     workers have finished all work and wait for more
  *   update   an update is queued that not every worker has run
  *   backlog  far more work is queued than the workers can finish
+ *   nospawn  one of the threads could not be created
+ *   late     the threads did not start in time
  *
  * TOR_TEST_WORKQUEUE_ROUNDS sets how many times to repeat, and
  * TOR_TEST_WORKQUEUE_DEADLINE the seconds to allow, 0 for no limit.
@@ -26,6 +28,7 @@
 #include "lib/crypt_ops/crypto_cipher.h"
 #include "lib/crypt_ops/crypto_init.h"
 #include "lib/log/log.h"
+#include "lib/log/util_bug.h"
 #include "lib/malloc/malloc.h"
 #include "lib/thread/threads.h"
 #include "lib/time/compat_time.h"
@@ -38,6 +41,10 @@
 #define N_ITEMS 200
 /* How long each item takes in backlog mode. */
 #define BACKLOG_ITEM_MSEC 20
+/* In nospawn mode, the thread that cannot be created. */
+#define FAILING_THREAD 5
+/* How long the threads take to start in late mode. */
+#define LATE_START_MSEC 50
 
 static int
 n_rounds(void)
@@ -66,16 +73,20 @@ set_deadline(int rounds)
 #endif
 }
 
+/* Thread states that exist now. */
+static atomic_counter_t n_states;
 static void *
 new_state(void *arg)
 {
   (void)arg;
+  atomic_counter_add(&n_states, 1);
   return tor_malloc_zero(16);
 }
 static void
 free_state(void *st)
 {
   tor_free(st);
+  atomic_counter_sub(&n_states, 1);
 }
 static workqueue_reply_t
 work_fn(void *state, void *arg)
@@ -151,12 +162,85 @@ unused_log_cb(int severity, log_domain_mask_t domain, const char *msg)
   (void)severity; (void)domain; (void)msg;
 }
 
+static int n_spawn_calls;
+static int
+failing_spawn_func(void (*func)(void *), void *data)
+{
+  if (++n_spawn_calls == FAILING_THREAD)
+    return -1;
+  return spawn_func__real(func, data);
+}
+
+typedef struct late_thread_t {
+  void (*func)(void *);
+  void *data;
+} late_thread_t;
+static void
+late_thread_main(void *arg)
+{
+  late_thread_t late = *(late_thread_t *)arg;
+  tor_free(arg);
+  tor_sleep_msec(LATE_START_MSEC);
+  late.func(late.data);
+}
+static int
+late_spawn_func(void (*func)(void *), void *data)
+{
+  late_thread_t *late = tor_malloc_zero(sizeof(*late));
+  late->func = func;
+  late->data = data;
+  return spawn_func__real(late_thread_main, late);
+}
+/* Only the wait for the threads to start has a time limit. */
+static int
+expired_cond_wait(tor_cond_t *cond, tor_mutex_t *mutex,
+                  const struct timeval *tv)
+{
+  return tv ? 1 : tor_cond_wait__real(cond, mutex, NULL);
+}
+
+/* Create a pool that fails to start. threadpool_new() has to wait for the
+ * threads that it did create: each of them uses the pool until it has freed
+ * its state. */
+static int
+test_failed_start(int rounds, int late)
+{
+  if (late) {
+    MOCK(spawn_func, late_spawn_func);
+    MOCK(tor_cond_wait, expired_cond_wait);
+  } else {
+    MOCK(spawn_func, failing_spawn_func);
+  }
+  for (int iter = 1; iter <= rounds; iter++) {
+    n_spawn_calls = 0;
+    tor_capture_bugs_(3);
+    threadpool_t *tp = threadpool_new(N_THREADS, replyqueue_new(0),
+                                      new_state, free_state, NULL);
+    tor_end_capture_bugs_();
+    if (tp) {
+      printf("iter %d: threadpool_new did not fail\n", iter);
+      return 1;
+    }
+    if (atomic_counter_get(&n_states) != 0) {
+      printf("iter %d: threadpool_new returned before every thread exited\n",
+             iter);
+      return 1;
+    }
+    printf("iter %d ok\n", iter);
+    fflush(stdout);
+  }
+  printf("ALL DONE\n");
+  return 0;
+}
+
 int
 main(int argc, char **argv)
 {
   int idle = (argc > 1 && !strcmp(argv[1], "idle"));
   int update = (argc > 1 && !strcmp(argv[1], "update"));
   int backlog = (argc > 1 && !strcmp(argv[1], "backlog"));
+  int nospawn = (argc > 1 && !strcmp(argv[1], "nospawn"));
+  int late = (argc > 1 && !strcmp(argv[1], "late"));
   init_logging(1);
   if (crypto_global_init(0, NULL, NULL) < 0)
     return 2;
@@ -164,6 +248,9 @@ main(int argc, char **argv)
   set_deadline(rounds);
   atomic_counter_init(&n_slow_items_run);
   atomic_counter_init(&n_crypto_cleanups);
+  atomic_counter_init(&n_states);
+  if (nospawn || late)
+    return test_failed_start(rounds, late);
   MOCK(crypto_thread_cleanup, count_crypto_thread_cleanup);
   for (int iter = 1; iter <= rounds; iter++) {
     replyqueue_t *rq = replyqueue_new(0);

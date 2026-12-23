@@ -45,8 +45,8 @@
  * the caller's stack will still be around when the called function is
  * running.
  */
-int
-spawn_func(void (*func)(void *), void *data)
+MOCK_IMPL(int,
+spawn_func,(void (*func)(void *), void *data))
 {
   int rv;
   rv = (int)_beginthread(func, 0, data);
@@ -141,8 +141,8 @@ tor_threadlocal_set(tor_threadlocal_t *threadlocal, void *value)
   }
 }
 
-int
-tor_cond_wait(tor_cond_t *cond, tor_mutex_t *lock_, const struct timeval *tv)
+MOCK_IMPL(int,
+tor_cond_wait,(tor_cond_t *cond, tor_mutex_t *lock_, const struct timeval *tv))
 {
   // recursive SRW locks are not supported because they need extra logic for
   // acquiring and releasing but SleepConditionVariableSRW will use the OS

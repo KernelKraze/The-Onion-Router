@@ -26,7 +26,7 @@
 
 struct timeval;
 
-int spawn_func(void (*func)(void *), void *data);
+MOCK_DECL(int, spawn_func, (void (*func)(void *), void *data));
 void spawn_exit(void) ATTR_NORETURN;
 
 unsigned long tor_get_thread_id(void);
@@ -53,8 +53,8 @@ void tor_cond_free_(tor_cond_t *cond);
 #define tor_cond_free(c) FREE_AND_NULL(tor_cond_t, tor_cond_free_, (c))
 int tor_cond_init(tor_cond_t *cond);
 void tor_cond_uninit(tor_cond_t *cond);
-int tor_cond_wait(tor_cond_t *cond, tor_mutex_t *mutex,
-                  const struct timeval *tv);
+MOCK_DECL(int, tor_cond_wait, (tor_cond_t *cond, tor_mutex_t *mutex,
+                               const struct timeval *tv));
 void tor_cond_signal_one(tor_cond_t *cond);
 void tor_cond_signal_all(tor_cond_t *cond);
 
