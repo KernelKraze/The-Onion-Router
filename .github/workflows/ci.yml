@@ -392,6 +392,33 @@ jobs:
           path: covout/
           retention-days: 7
 
+  # Sanitizers see only the orders in which the threads happened to run. This
+  # tries them all, within the limits explained in explore_workqueue.c.
+  thread-orders:
+    name: Thread orders in the workqueue
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install dependencies
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q build-essential automake autoconf \
+            libtool pkg-config libevent-dev libssl-dev zlib1g-dev \
+            liblzma-dev libzstd-dev
+
+      - name: Build
+        env:
+          MAKE_ARGS: -j4
+        run: |
+          ./autogen.sh
+          ./configure --disable-asciidoc
+          scripts/ci/explore_workqueue.sh build
+
+      - name: Try every order
+        run: scripts/ci/explore_workqueue.sh run 3
+
   valgrind-fds:
     name: Valgrind file descriptors
     runs-on: ubuntu-24.04
@@ -487,6 +514,7 @@ jobs:
           export TOR_TEST_WORKQUEUE_ROUNDS=20 TOR_TEST_WORKQUEUE_DEADLINE=0
           B=./src/test/test_workqueue_shutdown
           run_one busy   "$B"
+          run_one unused "$B" unused
           run_one idle   "$B" idle
           run_one update "$B" update
           run_one backlog "$B" backlog
@@ -507,10 +535,10 @@ jobs:
           # hold for a while before a failure here can mean anything.
           #
           # The first run took one second for one round, so the round count
-          # was costing coverage and buying nothing. All four teardown
-          # shapes, twenty rounds each.
+          # was costing coverage and buying nothing, so run twenty rounds of
+          # each teardown shape.
           status=0
-          for mode in "" idle update backlog; do
+          for mode in "" unused idle update backlog; do
             echo "== ${mode:-busy}"
             TOR_TEST_WORKQUEUE_ROUNDS=20 TOR_TEST_WORKQUEUE_DEADLINE=0 \
               valgrind --tool=helgrind \
@@ -718,7 +746,7 @@ jobs:
   publish-pre-release:
     if: github.event_name == 'push' && github.ref == 'refs/heads/ci/pipelines'
     needs: [build-test, tsan-workqueue, asan-workqueue, windows-mingw,
-            raspberry-pi, coverage]
+            raspberry-pi, coverage, thread-orders]
     runs-on: ubuntu-24.04
     permissions:
       contents: write
