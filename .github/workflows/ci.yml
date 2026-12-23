@@ -834,4 +834,28 @@ jobs:
             Found a bug? Please open an issue at
             https://github.com/KernelKraze/The-Onion-Router/issues
           files: artifacts/*
-          fail_on_unmatched_files: false
+          # The next step deletes the older releases, so this one must not
+          # come out empty.
+          fail_on_unmatched_files: true
+
+      # A restarted run can publish after the run of a newer commit. Comparing
+      # the commits keeps it from deleting the newer release.
+      - name: Remove older pre-releases
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          old=$(gh api --paginate "repos/$GH_REPO/releases" --jq '
+            .[] | select(.prerelease and .tag_name != env.RELEASE_TAG
+                         and .author.login == "github-actions[bot]")
+                | .tag_name')
+          for tag in $old; do
+            status=$(gh api "repos/$GH_REPO/compare/$tag...$GITHUB_SHA" \
+                       --jq .status)
+            case "$status" in
+              ahead|identical)
+                gh release delete "$tag" --cleanup-tag --yes ;;
+              *)
+                echo "keeping $tag: this commit is $status" ;;
+            esac
+          done
