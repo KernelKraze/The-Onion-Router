@@ -562,11 +562,13 @@ jobs:
     name: Windows mingw64
     runs-on: windows-2022
     timeout-minutes: 60
-    continue-on-error: true
     defaults:
       run:
         shell: msys2 {0}
     steps:
+      # Git for Windows may write CRLF, which breaks the test scripts.
+      - run: git config --global core.autocrlf input
+        shell: pwsh
       - uses: actions/checkout@v7
       - uses: msys2/setup-msys2@v2
         with:
@@ -627,18 +629,12 @@ jobs:
           cp src/app/tor.exe src/app/tor-production-windows-mingw64.exe
           strip src/app/tor-production-windows-mingw64.exe 2>/dev/null || :
 
+      - name: Workqueue
+        run: bash scripts/ci/windows_tests.sh workqueue
+
       - name: Unit tests
-        # Not gating yet. Upstream's own CI has no Windows job at all, so
-        # there is no precedent for which of tor's tests pass here, and this
-        # build uses --enable-static-tor, which the test binaries were never
-        # asked to link against. Find out what happens before deciding what
-        # a failure here should mean.
-        continue-on-error: true
-        run: |
-          make -j2 src/test/test.exe src/test/test_workqueue.exe
-          ./src/test/test.exe
-          ./src/test/test_workqueue.exe
-          ./src/test/test_workqueue.exe -T 16
+        if: ${{ !cancelled() }}
+        run: bash scripts/ci/windows_tests.sh unit
 
       - name: Verify the binary is self-contained
         # Guard against silently shipping a dynamically linked exe. tor.exe may
