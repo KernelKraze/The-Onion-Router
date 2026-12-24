@@ -541,7 +541,7 @@ jobs:
           for mode in "" unused idle update backlog; do
             echo "== ${mode:-busy}"
             TOR_TEST_WORKQUEUE_ROUNDS=20 TOR_TEST_WORKQUEUE_DEADLINE=0 \
-              valgrind --tool=helgrind \
+              valgrind --tool=helgrind --error-exitcode=99 \
               ./src/test/test_workqueue_shutdown $mode \
               > "vg-helgrind-${mode:-busy}.log" 2>&1 || status=1
             grep -E 'ERROR SUMMARY' "vg-helgrind-${mode:-busy}.log" || true
