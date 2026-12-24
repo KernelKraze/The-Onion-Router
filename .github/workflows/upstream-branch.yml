@@ -72,6 +72,62 @@ jobs:
             config.log
           retention-days: 7
 
+  # The Windows job in ci.yml explains the versions pinned here.
+  windows:
+    name: Windows
+    runs-on: windows-2022
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: msys2 {0}
+        working-directory: tor
+    steps:
+      # Git for Windows may write CRLF, which breaks the test scripts.
+      - run: git config --global core.autocrlf input
+        shell: pwsh
+        working-directory: .
+
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.branch }}
+          path: tor
+
+      - uses: actions/checkout@v7
+        with:
+          path: ci
+
+      - uses: msys2/setup-msys2@v2
+        with:
+          msystem: MINGW64
+          update: false
+          install: >-
+            base-devel autotools autoconf2.71
+            git
+            mingw-w64-x86_64-toolchain
+            mingw-w64-x86_64-libevent
+            mingw-w64-x86_64-openssl
+            mingw-w64-x86_64-zlib
+
+      - name: Build
+        env:
+          WANT_AUTOCONF: "2.71"
+        run: |
+          pacman -U --noconfirm \
+            https://repo.msys2.org/mingw/mingw64/mingw-w64-x86_64-openssl-3.6.5-1-any.pkg.tar.zst
+          autoreconf-2.71 -if || autoreconf -if
+          ./configure --disable-asciidoc --enable-fatal-warnings \
+            --with-openssl-dir=/mingw64 \
+            --with-libevent-dir=/mingw64 \
+            --with-zlib-dir=/mingw64
+          make
+
+      - name: Workqueue
+        run: bash ../ci/scripts/ci/windows_tests.sh workqueue
+
+      - name: Unit tests
+        if: ${{ !cancelled() }}
+        run: bash ../ci/scripts/ci/windows_tests.sh unit
+
   each-commit:
     name: Each commit alone, and without it
     runs-on: ubuntu-24.04
