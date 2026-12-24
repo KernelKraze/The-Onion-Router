@@ -1,0 +1,207 @@
+name: Check a branch for upstream
+
+# A for-upstream/ branch starts from one of Tor's maint branches and holds only
+# commits for Tor, so it has no workflow of its own. Start this one by hand and
+# name the branch.
+on:
+  workflow_dispatch:
+    inputs:
+      branch:
+        description: Branch to check
+        required: true
+        default: for-upstream/workqueue-shutdown
+      base:
+        description: Tor's branch that it starts from
+        required: true
+        default: maint-0.4.9
+
+run-name: Check ${{ inputs.branch }}
+
+permissions:
+  contents: read
+
+env:
+  MAKEFLAGS: -j4
+  PACKAGES: >-
+    build-essential automake autoconf libtool pkg-config libevent-dev
+    libssl-dev zlib1g-dev liblzma-dev libzstd-dev python3 clang
+
+jobs:
+  make-check:
+    name: make check (${{ matrix.os }}, ${{ matrix.cc }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-22.04
+            cc: gcc
+          - os: ubuntu-24.04
+            cc: clang
+          - os: ubuntu-22.04-arm
+            cc: gcc
+          - os: ubuntu-24.04-arm
+            cc: clang
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.branch }}
+
+      - name: Install dependencies
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q $PACKAGES
+
+      - name: Build
+        run: |
+          ./autogen.sh
+          CC=${{ matrix.cc }} ./configure --enable-fatal-warnings --disable-asciidoc
+          make
+
+      - name: Unit tests and style checks
+        run: make check
+
+      - name: Upload test logs on failure
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: make-check-${{ matrix.os }}-${{ matrix.cc }}
+          path: |
+            test-suite.log
+            config.log
+          retention-days: 7
+
+  each-commit:
+    name: Each commit alone, and without it
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.branch }}
+          fetch-depth: 0
+          path: tor
+
+      - uses: actions/checkout@v7
+        with:
+          path: ci
+
+      - name: Install dependencies
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q $PACKAGES
+
+      - name: Configure
+        working-directory: tor
+        run: |
+          ./autogen.sh
+          ./configure --enable-fatal-warnings --disable-asciidoc
+
+      - name: Check each commit
+        working-directory: tor
+        env:
+          BASE: ${{ inputs.base }}
+          LOGS: ${{ runner.temp }}/each-commit
+        run: |
+          git fetch -q --no-tags https://gitlab.torproject.org/tpo/core/tor.git \
+            "$BASE"
+          rc=0
+          ../ci/scripts/ci/each_commit.sh FETCH_HEAD || rc=$?
+          cat "$LOGS/table.md" >> "$GITHUB_STEP_SUMMARY"
+          exit "$rc"
+
+      - name: Upload logs
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: each-commit
+          path: ${{ runner.temp }}/each-commit
+          retention-days: 7
+
+  sanitizers:
+    name: ${{ matrix.sanitizer }} (${{ matrix.runner }})
+    strategy:
+      fail-fast: false
+      matrix:
+        sanitizer: [TSan, ASan]
+        runner: [ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    env:
+      TSAN_OPTIONS: halt_on_error=1
+      # The maint branches do not free work that is still pending when the pool
+      # is freed, so a leak says nothing about the branch.
+      ASAN_OPTIONS: detect_leaks=0
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.branch }}
+
+      - name: Install dependencies
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q $PACKAGES
+
+      - name: Configure with ThreadSanitizer
+        if: matrix.sanitizer == 'TSan'
+        run: |
+          ./autogen.sh
+          CC=clang \
+          CFLAGS="-fsanitize=thread -O1 -g -fno-omit-frame-pointer" \
+          LDFLAGS="-fsanitize=thread" \
+          ./configure --disable-asciidoc --disable-gcc-hardening
+
+      - name: Configure with AddressSanitizer
+        if: matrix.sanitizer == 'ASan'
+        run: |
+          ./autogen.sh
+          CC=clang ./configure --enable-fragile-hardening --disable-asciidoc
+
+      - name: Build
+        run: |
+          make
+          make src/test/test src/test/test_workqueue
+
+      - name: Workqueue
+        run: |
+          ./src/test/test_workqueue
+          ./src/test/test_workqueue -T 16
+          # exit 77 is the automake skip code
+          for v in cancel pipe socketpair pipe2 efd efd2; do
+            rc=0
+            sh "src/test/test_workqueue_${v}.sh" || rc=$?
+            if [ "$rc" -ne 0 ] && [ "$rc" -ne 77 ]; then
+              echo "variant $v failed rc=$rc"
+              exit 1
+            fi
+          done
+
+      - name: Free the pool from each state
+        run: |
+          if [ ! -e src/test/test_workqueue_shutdown.c ]; then
+            echo "::notice::this branch has no test_workqueue_shutdown"
+            exit 0
+          fi
+          make src/test/test_workqueue_shutdown
+          TOR_TEST_WORKQUEUE_ROUNDS=50 sh src/test/test_workqueue_shutdown.sh
+
+      - name: Unit tests under ASan
+        if: matrix.sanitizer == 'ASan'
+        run: ./src/test/test
+
+      # The maint branches may have races that this branch does not touch, so
+      # this lists what it finds and never fails.
+      - name: List the data races in the unit tests
+        if: matrix.sanitizer == 'TSan'
+        env:
+          TSAN_OPTIONS: exitcode=0
+        run: |
+          rc=0
+          ./src/test/test > unit.log 2>&1 || rc=$?
+          {
+            echo "Unit tests under TSan (${{ matrix.runner }}): exit $rc, $(tail -1 unit.log)"
+            echo '```'
+            grep -a '^SUMMARY: ThreadSanitizer' unit.log | sort | uniq -c || echo "no reports"
+            echo '```'
+          } | tee -a "$GITHUB_STEP_SUMMARY"
