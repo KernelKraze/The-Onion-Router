@@ -27,7 +27,23 @@ env:
     libssl-dev zlib1g-dev liblzma-dev libzstd-dev python3 clang
 
 jobs:
+  # The jobs below run the code of the branch, with access to the caches of
+  # the branch that this workflow was started from.
+  branch-name:
+    name: Is it a branch for upstream?
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - env:
+          BRANCH: ${{ inputs.branch }}
+        run: |
+          case "$BRANCH" in
+            for-upstream/*) ;;
+            *) echo "::error::$BRANCH is not a for-upstream/ branch"; exit 1 ;;
+          esac
+
   make-check:
+    needs: branch-name
     name: make check (${{ matrix.os }}, ${{ matrix.cc }})
     strategy:
       fail-fast: false
@@ -74,6 +90,7 @@ jobs:
 
   # The Windows job in ci.yml explains the versions pinned here.
   windows:
+    needs: branch-name
     name: Windows
     runs-on: windows-2022
     timeout-minutes: 60
@@ -130,6 +147,7 @@ jobs:
         run: bash ../ci/scripts/ci/windows_tests.sh unit
 
   each-commit:
+    needs: branch-name
     name: Each commit alone, and without it
     runs-on: ubuntu-24.04
     timeout-minutes: 180
@@ -177,6 +195,7 @@ jobs:
           retention-days: 7
 
   sanitizers:
+    needs: branch-name
     name: ${{ matrix.sanitizer }} (${{ matrix.runner }})
     strategy:
       fail-fast: false
