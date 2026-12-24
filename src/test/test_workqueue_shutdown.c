@@ -31,6 +31,7 @@
 #include "lib/log/log.h"
 #include "lib/log/util_bug.h"
 #include "lib/malloc/malloc.h"
+#include "lib/net/socket.h"
 #include "lib/thread/threads.h"
 #include "lib/time/compat_time.h"
 
@@ -246,6 +247,7 @@ main(int argc, char **argv)
   int nospawn = (argc > 1 && !strcmp(argv[1], "nospawn"));
   int late = (argc > 1 && !strcmp(argv[1], "late"));
   init_logging(1);
+  network_init();
   if (crypto_global_init(0, NULL, NULL) < 0)
     return 2;
   int rounds = n_rounds();
