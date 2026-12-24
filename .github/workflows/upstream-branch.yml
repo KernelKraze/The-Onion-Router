@@ -129,14 +129,22 @@ jobs:
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 60
     env:
-      TSAN_OPTIONS: halt_on_error=1
       # The maint branches do not free work that is still pending when the pool
       # is freed, so a leak says nothing about the branch.
       ASAN_OPTIONS: detect_leaks=0
+    defaults:
+      run:
+        working-directory: tor
     steps:
       - uses: actions/checkout@v7
         with:
           ref: ${{ inputs.branch }}
+          fetch-depth: 0
+          path: tor
+
+      - uses: actions/checkout@v7
+        with:
+          path: ci
 
       - name: Install dependencies
         run: |
@@ -163,7 +171,18 @@ jobs:
           make
           make src/test/test src/test/test_workqueue
 
-      - name: Workqueue
+      - name: Workqueue and unit tests under TSan
+        if: matrix.sanitizer == 'TSan'
+        env:
+          BASE: ${{ inputs.base }}
+          LOGS: ${{ runner.temp }}/tsan
+        run: |
+          git fetch -q --no-tags https://gitlab.torproject.org/tpo/core/tor.git \
+            "$BASE"
+          ../ci/scripts/ci/tsan_new_reports.sh FETCH_HEAD
+
+      - name: Workqueue under ASan
+        if: matrix.sanitizer == 'ASan'
         run: |
           ./src/test/test_workqueue
           ./src/test/test_workqueue -T 16
@@ -178,6 +197,8 @@ jobs:
           done
 
       - name: Free the pool from each state
+        env:
+          TSAN_OPTIONS: halt_on_error=1
         run: |
           if [ ! -e src/test/test_workqueue_shutdown.c ]; then
             echo "::notice::this branch has no test_workqueue_shutdown"
@@ -190,18 +211,12 @@ jobs:
         if: matrix.sanitizer == 'ASan'
         run: ./src/test/test
 
-      # The maint branches may have races that this branch does not touch, so
-      # this lists what it finds and never fails.
-      - name: List the data races in the unit tests
-        if: matrix.sanitizer == 'TSan'
-        env:
-          TSAN_OPTIONS: exitcode=0
-        run: |
-          rc=0
-          ./src/test/test > unit.log 2>&1 || rc=$?
-          {
-            echo "Unit tests under TSan (${{ matrix.runner }}): exit $rc, $(tail -1 unit.log)"
-            echo '```'
-            grep -a '^SUMMARY: ThreadSanitizer' unit.log | sort | uniq -c || echo "no reports"
-            echo '```'
-          } | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Upload logs
+        if: ${{ failure() && matrix.sanitizer == 'TSan' }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: tsan-${{ matrix.runner }}
+          path: |
+            ${{ runner.temp }}/tsan/*.log
+            ${{ runner.temp }}/tsan/*.reports
+          retention-days: 7
