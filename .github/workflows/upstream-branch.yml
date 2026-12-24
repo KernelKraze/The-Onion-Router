@@ -262,6 +262,20 @@ jobs:
           fi
           make src/test/test_workqueue_shutdown
           TOR_TEST_WORKQUEUE_ROUNDS=50 sh src/test/test_workqueue_shutdown.sh
+          # A process cleans up OpenSSL only once, as it exits.
+          failed=0
+          for _ in $(seq 100); do
+            if ! TOR_TEST_WORKQUEUE_ROUNDS=1 \
+                 sh src/test/test_workqueue_shutdown.sh > exit.log 2>&1; then
+              failed=$((failed + 1))
+              cp exit.log failed.log
+            fi
+          done
+          echo "$failed of 100 runs failed"
+          if [ "$failed" -ne 0 ]; then
+            cat failed.log
+            exit 1
+          fi
 
       - name: Unit tests under ASan
         if: matrix.sanitizer == 'ASan'
