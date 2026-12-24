@@ -574,6 +574,9 @@ jobs:
         with:
           msystem: MINGW64
           update: false
+          # Any workflow on this branch can write to the cache, and the
+          # tor.exe built here is published.
+          cache: false
           install: >-
             base-devel autotools autoconf2.71
             git
